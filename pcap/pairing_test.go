@@ -138,7 +138,7 @@ func setupPairingTestParser(useSyntheticPairing bool, pkts []gopacket.Packet, si
 			case akinet.HTTPRequest, akinet.HTTPResponse:
 				out <- pkt
 			default:
-				// e.g. TCPPacketMetadata today; release on principle so this
+				// e.g. TCPConnectionMetadata today; release on principle so this
 				// doesn't start leaking if a content type that does hold a
 				// buffer gets added to the filter's default case later.
 				pkt.Content.ReleaseBuffers()

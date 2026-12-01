@@ -193,7 +193,7 @@ func readFromPcapFile(file string, pool buffer_pool.BufferPool) ([]akinet.Parsed
 	collected := []akinet.ParsedNetworkTraffic{}
 	for c := range p.pntCh {
 		// Remove TCP metadata, which was added after this test was written.
-		if _, ignore := c.Content.(akinet.TCPPacketMetadata); ignore {
+		if _, ignore := c.Content.(akinet.TCPConnectionMetadata); ignore {
 			c.Content.ReleaseBuffers()
 			continue
 		}
