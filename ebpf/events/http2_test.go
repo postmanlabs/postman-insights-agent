@@ -5,6 +5,7 @@ package events
 import (
 	"bytes"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -350,4 +351,124 @@ func TestH2_GRPCFramingSplit(t *testing.T) {
 	if req.Body.String() != string(payload) {
 		t.Errorf("reassembled body len=%d, want %d", req.Body.Len(), len(payload))
 	}
+}
+
+func rawFrame(ftype, flags uint8, streamID uint32, payload []byte) []byte {
+	f := buildDataFrame(streamID, false, payload)
+	f[3] = ftype
+	f[4] = flags
+	return f
+}
+
+func grpcHeaders(t *testing.T, streamID uint32) []byte {
+	return buildHeadersFrame(t, streamID, false, []hpack.HeaderField{
+		{Name: ":method", Value: "POST"},
+		{Name: ":path", Value: "/svc/M"},
+		{Name: "content-type", Value: "application/grpc"},
+	})
+}
+
+func newTestH2State() *h2State {
+	return newH2State(&tlsConnState{bidiID: akinet.TCPBidiID(uuid.New())})
+}
+
+func TestH2_GRPCLengthNearMaxUint32_LatchesBudgetErrWithoutPanic(t *testing.T) {
+	s := newTestH2State()
+	data := buildDataFrame(1, false, []byte{0, 0xFF, 0xFF, 0xFF, 0xFB, 'x'})
+
+	out := s.feed(append(grpcHeaders(t, 1), data...), time.Now(), "iface-1")
+
+	if len(out) != 0 {
+		t.Errorf("expected no PNT, got %d", len(out))
+	}
+	if err := s.BudgetErr(); err == nil || strings.Contains(err.Error(), "panic") {
+		t.Errorf("BudgetErr = %v, want grpc message length budget error", err)
+	}
+}
+
+func TestH2_EmptyGRPCMessageFlood_LatchesBudgetErr(t *testing.T) {
+	s := newTestH2State()
+	s.feed(grpcHeaders(t, 1), time.Now(), "iface-1")
+	empties := make([]byte, 5*10000)
+
+	for i := 0; i < 30 && s.BudgetErr() == nil; i++ {
+		s.feed(buildDataFrame(1, false, empties), time.Now(), "iface-1")
+	}
+
+	if s.BudgetErr() == nil {
+		t.Fatalf("expected budget error after %d empty messages", 30*10000)
+	}
+	if n, max := len(s.streams[1].grpcMessages), h2MaxStreamBytes/5+10000; n > max {
+		t.Errorf("retained %d messages, want <= %d", n, max)
+	}
+}
+
+func TestH2_RSTStream_EvictsStream(t *testing.T) {
+	s := newTestH2State()
+	for id := uint32(1); id < 2000; id += 2 {
+		s.feed(grpcHeaders(t, id), time.Now(), "iface-1")
+		s.feed(rawFrame(h2FrameRstStream, 0, id, []byte{0, 0, 0, 8}), time.Now(), "iface-1")
+	}
+
+	if len(s.streams) != 0 {
+		t.Errorf("streams = %d, want 0", len(s.streams))
+	}
+	if err := s.BudgetErr(); err != nil {
+		t.Errorf("BudgetErr = %v, want nil", err)
+	}
+}
+
+func TestH2_ContinuationFlood_LatchesBudgetErr(t *testing.T) {
+	s := newTestH2State()
+	b := rawFrame(h2FrameHeaders, 0, 1, []byte{0x82})
+	for i := 0; i <= h2MaxContinuationFrames; i++ {
+		b = append(b, rawFrame(h2FrameContinuation, 0, 1, []byte{0x84})...)
+	}
+
+	s.feed(b, time.Now(), "iface-1")
+
+	if s.BudgetErr() == nil {
+		t.Error("expected continuation frames budget error")
+	}
+}
+
+func TestH2_HugeHeaderBlock_LatchesBudgetErr(t *testing.T) {
+	s := newTestH2State()
+	b := rawFrame(h2FrameHeaders, 0, 1, make([]byte, 1024))
+	for i := 0; i < h2MaxHeaderBlockBytes/(16*1024)+1; i++ {
+		b = append(b, rawFrame(h2FrameContinuation, 0, 1, make([]byte, 16*1024))...)
+	}
+
+	s.feed(b, time.Now(), "iface-1")
+
+	if s.BudgetErr() == nil {
+		t.Error("expected header block bytes budget error")
+	}
+}
+
+func TestH2_IncompleteFrameOverPendingCap_LatchesBudgetErr(t *testing.T) {
+	s := newTestH2State()
+	hdr := []byte{0xFF, 0xFF, 0xFF, h2FrameData, 0, 0, 0, 0, 1}
+
+	s.feed(append(hdr, make([]byte, h2MaxPendingBytes)...), time.Now(), "iface-1")
+
+	if s.BudgetErr() == nil {
+		t.Error("expected pending bytes budget error")
+	}
+}
+
+func FuzzH2Feed(f *testing.F) {
+	f.Add(buildDataFrame(1, true, []byte{0, 0xFF, 0xFF, 0xFF, 0xFB}))
+	f.Add(rawFrame(h2FrameContinuation, h2FlagEndHeaders, 1, []byte{0x82}))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		s := newTestH2State()
+		hdrs := buildHeadersFrame(t, 1, false, []hpack.HeaderField{
+			{Name: ":method", Value: "POST"},
+			{Name: "content-type", Value: "application/grpc"},
+		})
+		s.feed(append(hdrs, b...), time.Now(), "iface-1")
+		if err := s.BudgetErr(); err != nil && strings.Contains(err.Error(), "panic") {
+			t.Fatal(err)
+		}
+	})
 }

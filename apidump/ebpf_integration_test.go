@@ -31,11 +31,12 @@ func TestHTTPSTelemetryWorkerReportsFinalDeltaOnCancel(t *testing.T) {
 	}
 
 	// Zero-value Adapter: Stats() and Snapshot() only read Go-side fields, so
-	// no BPF machinery is needed. These are the two counters the worker
-	// reports as telemetry.
+	// no BPF machinery is needed. These are the counters the worker reports
+	// as telemetry.
 	adapter := &events.Adapter{}
 	adapter.FlowsDropped = 7
 	adapter.H2HPACKDesyncs = 3
+	adapter.H2FlowsDropped = 2
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -50,6 +51,8 @@ func TestHTTPSTelemetryWorkerReportsFinalDeltaOnCancel(t *testing.T) {
 		"final flow-drop delta was not reported on cancellation")
 	assert.Equal(t, uint64(3), reported["ebpf_h2_hpack_desync"],
 		"final HPACK-desync delta was not reported on cancellation")
+	assert.Equal(t, uint64(2), reported["ebpf_h2_flow_dropped"],
+		"final H2 flow-drop delta was not reported on cancellation")
 }
 
 // A nil reportCount is the non-DaemonSet case and must not panic on the
@@ -129,7 +132,7 @@ func TestHTTPSCaptureStatsScopes(t *testing.T) {
 		}
 		return out
 	}
-	assert.Equal(t, []string{"probes", "flows_active", "events", "bytes", "msgs", "dropped_flows", "h2_hpack_desyncs",
+	assert.Equal(t, []string{"probes", "flows_active", "events", "bytes", "msgs", "dropped_flows", "h2_hpack_desyncs", "h2_dropped_flows",
 		"java_events", "java_agents_alive", "java_agents_capturing"}, keys(s.format(scopePod)))
 	assert.Equal(t, []string{"probes", "events", "bytes", "dropped_ringbuf", "read_failures", "cap_bytes", "cpu",
 		"java_frames", "java_events", "java_dropped_ringbuf", "java_netns_rejected", "java_malformed",

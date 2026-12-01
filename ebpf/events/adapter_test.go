@@ -10,6 +10,7 @@ import (
 	"github.com/akitasoftware/akita-libs/akinet"
 	akihttp "github.com/akitasoftware/akita-libs/akinet/http"
 	"github.com/akitasoftware/akita-libs/buffer_pool"
+	"golang.org/x/net/http2/hpack"
 )
 
 // feed copies `data` into a single SSLEvent and pushes it through Feed.
@@ -543,5 +544,30 @@ func TestAdapter_FedCounters(t *testing.T) {
 	s := a.Stats()
 	if s.EventsFed != 2 || s.BytesFed != uint64(len(req)+len("not http")) || s.JavaEventsFed != 1 {
 		t.Errorf("fed events=%d bytes=%d java=%d, want 2, %d, 1", s.EventsFed, s.BytesFed, s.JavaEventsFed, len(req)+len("not http"))
+	}
+}
+
+func TestAdapter_H2GRPCLengthOverflow_DropsOnlyThatFlow(t *testing.T) {
+	a, out := newTestAdapter(t)
+	bad := append([]byte(H2Preface), grpcHeaders(t, 1)...)
+	bad = append(bad, buildDataFrame(1, false, []byte{0, 0xFF, 0xFF, 0xFF, 0xFF})...)
+	good := append([]byte(H2Preface), buildHeadersFrame(t, 1, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/ok"},
+	})...)
+
+	feed(t, a, 600, 0xBAD, DirEgress, bad)
+	feed(t, a, 601, 0x600D, DirEgress, good)
+
+	if s := a.Stats(); s.H2FlowsDropped != 1 || s.FlowsDropped != 1 {
+		t.Errorf("H2FlowsDropped=%d FlowsDropped=%d, want 1 and 1", s.H2FlowsDropped, s.FlowsDropped)
+	}
+	select {
+	case pnt := <-out:
+		if req, ok := pnt.Content.(akinet.HTTPRequest); !ok || req.URL.Path != "/ok" {
+			t.Errorf("emitted %+v, want GET /ok", pnt.Content)
+		}
+	default:
+		t.Error("healthy flow emitted nothing")
 	}
 }

@@ -36,6 +36,7 @@ package events
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -128,6 +129,22 @@ type h2State struct {
 	// risking silently-wrong data. New connections (caught at their preface)
 	// are unaffected and decode normally.
 	hpackDesynced bool
+
+	// continuationFrames counts CONTINUATION frames in the current header
+	// block.
+	continuationFrames int
+
+	// budgetErr latches the first per-flow budget violation. feed() keeps
+	// returning normally afterwards; the violation is surfaced here so the
+	// caller can drop only this flow instead of crashing on it.
+	budgetErr error
+}
+
+// BudgetErr returns the first budget violation on this flow, if any.
+func (s *h2State) BudgetErr() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.budgetErr
 }
 
 // HPACKErrors returns the number of HEADERS decode failures on this flow.
@@ -159,7 +176,7 @@ type h2Stream struct {
 	// User headers.
 	header http.Header
 
-	// Body bytes accumulated from DATA frames. Capped at h2MaxBodyBytes to
+	// Body bytes accumulated from DATA frames. Capped at h2MaxStreamBytes to
 	// bound memory.
 	body []byte
 
@@ -174,11 +191,47 @@ type h2Stream struct {
 	// gRPC message reassembly: protobuf-message bytes can be split across
 	// DATA frames; we buffer here and split out one message at a time.
 	grpcMessages [][]byte
+
+	// grpcBytes counts grpcMessages including their 5-byte prefixes, so a
+	// flood of empty messages still counts against h2MaxStreamBytes.
+	grpcBytes int
 }
 
-// h2MaxBodyBytes bounds the body bytes we'll buffer per stream. Mirrors
-// adapter's MaxPendingPerFlow.
-const h2MaxBodyBytes = 1 * 1024 * 1024
+// h2MaxStreamBytes bounds the bytes kept per stream: a plain body, or the
+// gRPC messages plus the partial one being reassembled.
+const h2MaxStreamBytes = 1 * 1024 * 1024
+
+// h2MaxGRPCMsgLen bounds a single gRPC message's declared length. A larger
+// message could never fit in h2MaxStreamBytes anyway, so rejecting it from
+// the 5-byte prefix avoids buffering up to the stream limit first.
+const h2MaxGRPCMsgLen = h2MaxStreamBytes
+
+// h2MaxHeaderBlockBytes bounds the accumulated HEADERS+CONTINUATION bytes of
+// one header block. RFC 7540 sets no limit on a block spread across
+// CONTINUATION frames, so without this a peer grows headerBlock without
+// bound. Well above any legitimate block — proxies default to 8-64 KB.
+const h2MaxHeaderBlockBytes = 64 * 1024
+
+// h2MaxContinuationFrames bounds the number of CONTINUATION frames in one
+// header block. A flood of tiny frames burns CPU even when each is small;
+// legitimate blocks are 1-2 frames.
+const h2MaxContinuationFrames = 32
+
+// h2MaxStreams bounds the number of concurrently open streams remembered per
+// connection. RST_STREAM evicts; streams that complete emit and evict. A peer
+// that opens streams without bound would otherwise grow the map per flow.
+const h2MaxStreams = 1000
+
+// h2MaxPendingBytes bounds pending, the raw bytes buffered while we wait for
+// a frame to complete. A frame may declare up to 16 MiB in its header, so
+// without this cap a single forged frame header makes us buffer the declared
+// size before it can be parsed.
+const h2MaxPendingBytes = 1 * 1024 * 1024
+
+// h2BudgetExceeded is latched when any per-flow limit trips.
+type h2BudgetExceeded struct{ what string }
+
+func (e h2BudgetExceeded) Error() string { return "http2: budget exceeded: " + e.what }
 
 func newH2State(conn *tlsConnState) *h2State {
 	return &h2State{
@@ -207,6 +260,8 @@ func (s *h2State) resetForNewConnection() {
 	s.headersStreamID = 0
 	s.headersEndStream = false
 	s.hpackDesynced = false
+	s.continuationFrames = 0
+	s.budgetErr = nil
 }
 
 // IsHTTP2Preface returns true if the given bytes start with the HTTP/2
@@ -314,9 +369,18 @@ func looksLikeH2FrameHeader(b []byte) bool {
 //
 // The function consumes all bytes it can; partial frames are retained in
 // state.pending for the next call.
-func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) []akinet.ParsedNetworkTraffic {
+func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) (out []akinet.ParsedNetworkTraffic) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// A panic here would take down capture for the whole node; latch it so
+	// the caller drops only this flow.
+	defer func() {
+		if r := recover(); r != nil {
+			s.budgetErr = fmt.Errorf("http2: decoder panic: %v", r)
+			out = nil
+		}
+	}()
 
 	s.pending = append(s.pending, data...)
 
@@ -349,7 +413,6 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) []akinet.Par
 		s.resetForNewConnection()
 	}
 
-	var out []akinet.ParsedNetworkTraffic
 	for {
 		if len(s.pending) < 9 {
 			return out
@@ -363,8 +426,11 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) []akinet.Par
 		ftype := s.pending[3]
 		fflags := s.pending[4]
 		streamID := binary.BigEndian.Uint32(s.pending[5:9]) & 0x7fffffff
-		if uint32(len(s.pending)) < 9+length {
+		if len(s.pending)-9 < int(length) {
 			// Frame not yet complete — wait for more bytes.
+			if len(s.pending) > h2MaxPendingBytes {
+				s.budgetErr = h2BudgetExceeded{"pending bytes"}
+			}
 			return out
 		}
 		payload := s.pending[9 : 9+length]
@@ -372,6 +438,9 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) []akinet.Par
 		// Process the frame.
 		if pnt, ok := s.handleFrame(ftype, fflags, streamID, payload, now, ifaceTag); ok {
 			out = append(out, pnt)
+		}
+		if s.budgetErr != nil {
+			return out
 		}
 
 		// Consume the frame from pending.
@@ -387,7 +456,10 @@ func (s *h2State) handleFrame(ftype, flags uint8, streamID uint32, payload []byt
 		return s.handleContinuation(flags, streamID, payload, now, ifaceTag)
 	case h2FrameData:
 		return s.handleData(flags, streamID, payload, now, ifaceTag)
-	case h2FrameSettings, h2FramePing, h2FramePriority, h2FrameRstStream,
+	case h2FrameRstStream:
+		delete(s.streams, streamID)
+		return akinet.ParsedNetworkTraffic{}, false
+	case h2FrameSettings, h2FramePing, h2FramePriority,
 		h2FrameGoaway, h2FrameWindowUpdate, h2FramePushPromise:
 		// Frames we deliberately don't handle yet — see scope comment.
 		return akinet.ParsedNetworkTraffic{}, false
@@ -413,6 +485,11 @@ func (s *h2State) handleHeaders(flags uint8, streamID uint32, payload []byte, no
 	s.headerBlock = append(s.headerBlock[:0], payload...)
 	s.headersStreamID = streamID
 	s.headersEndStream = flags&h2FlagEndStream != 0
+	s.continuationFrames = 0
+	if len(s.headerBlock) > h2MaxHeaderBlockBytes {
+		s.budgetErr = h2BudgetExceeded{"header block bytes"}
+		return akinet.ParsedNetworkTraffic{}, false
+	}
 
 	if flags&h2FlagEndHeaders != 0 {
 		return s.finalizeHeaderBlock(now, ifaceTag)
@@ -425,7 +502,16 @@ func (s *h2State) handleContinuation(flags uint8, streamID uint32, payload []byt
 		// Spec violation; drop.
 		return akinet.ParsedNetworkTraffic{}, false
 	}
+	s.continuationFrames++
 	s.headerBlock = append(s.headerBlock, payload...)
+	if s.continuationFrames > h2MaxContinuationFrames {
+		s.budgetErr = h2BudgetExceeded{"continuation frames"}
+		return akinet.ParsedNetworkTraffic{}, false
+	}
+	if len(s.headerBlock) > h2MaxHeaderBlockBytes {
+		s.budgetErr = h2BudgetExceeded{"header block bytes"}
+		return akinet.ParsedNetworkTraffic{}, false
+	}
 	if flags&h2FlagEndHeaders != 0 {
 		return s.finalizeHeaderBlock(now, ifaceTag)
 	}
@@ -458,6 +544,10 @@ func (s *h2State) finalizeHeaderBlock(now time.Time, ifaceTag string) (akinet.Pa
 
 	st := s.streams[s.headersStreamID]
 	if st == nil {
+		if len(s.streams) >= h2MaxStreams {
+			s.budgetErr = h2BudgetExceeded{"open streams"}
+			return akinet.ParsedNetworkTraffic{}, false
+		}
 		st = &h2Stream{header: http.Header{}}
 		s.streams[s.headersStreamID] = st
 	}
@@ -509,14 +599,6 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 		// DATA before HEADERS — drop.
 		return akinet.ParsedNetworkTraffic{}, false
 	}
-	// Cap body.
-	avail := h2MaxBodyBytes - len(st.body)
-	if avail > 0 {
-		if len(payload) > avail {
-			payload = payload[:avail]
-		}
-		st.body = append(st.body, payload...)
-	}
 
 	// For gRPC streams, peel off as many complete length-prefixed messages
 	// as st.body contains. Each message becomes its own entry in
@@ -524,6 +606,7 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 	// per-message bytes to its event. Partial trailing bytes stay in
 	// st.body until the next DATA frame arrives.
 	if st.isGRPC {
+		st.body = append(st.body, payload...)
 		for {
 			if len(st.body) < 5 {
 				break
@@ -531,13 +614,34 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 			compressedFlag := st.body[0]
 			_ = compressedFlag // surfaced via grpc-encoding header; we just demux
 			msgLen := binary.BigEndian.Uint32(st.body[1:5])
-			if uint32(len(st.body)) < 5+msgLen {
+			// Checked before any arithmetic: 5+msgLen wraps in uint32 for
+			// msgLen near 4 GiB.
+			if msgLen > h2MaxGRPCMsgLen {
+				s.budgetErr = h2BudgetExceeded{"grpc message length"}
+				return akinet.ParsedNetworkTraffic{}, false
+			}
+			if len(st.body)-5 < int(msgLen) {
+				// Incomplete message — wait for the next DATA frame.
 				break
 			}
 			msg := append([]byte(nil), st.body[5:5+msgLen]...)
 			st.grpcMessages = append(st.grpcMessages, msg)
+			st.grpcBytes += 5 + len(msg)
 			st.body = st.body[5+msgLen:]
 		}
+	} else {
+		avail := h2MaxStreamBytes - len(st.body)
+		if avail > 0 {
+			if len(payload) > avail {
+				payload = payload[:avail]
+			}
+			st.body = append(st.body, payload...)
+		}
+	}
+
+	if len(st.body)+st.grpcBytes > h2MaxStreamBytes {
+		s.budgetErr = h2BudgetExceeded{"stream retained bytes"}
+		return akinet.ParsedNetworkTraffic{}, false
 	}
 
 	if flags&h2FlagEndStream != 0 {
