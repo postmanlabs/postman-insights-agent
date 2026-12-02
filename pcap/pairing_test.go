@@ -7,7 +7,6 @@ import (
 	"github.com/akitasoftware/akita-libs/akinet"
 	akihttp "github.com/akitasoftware/akita-libs/akinet/http"
 	"github.com/akitasoftware/akita-libs/buffer_pool"
-	"github.com/akitasoftware/akita-libs/memview"
 	"github.com/akitasoftware/akita-libs/tags"
 	"github.com/akitasoftware/go-utils/optionals"
 	"github.com/google/gopacket"
@@ -23,7 +22,7 @@ type fakeHTTPRequestFactory struct{}
 
 func (fakeHTTPRequestFactory) Name() string { return httpRequestParserFactoryName }
 
-func (fakeHTTPRequestFactory) Accepts(input memview.MemView, isEnd bool) (akinet.AcceptDecision, int64) {
+func (fakeHTTPRequestFactory) Accepts(input *akinet.ParseBuffer, isEnd bool) (akinet.AcceptDecision, uint) {
 	return akinet.Reject, 0
 }
 
