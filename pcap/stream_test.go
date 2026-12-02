@@ -1,6 +1,7 @@
 package pcap
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"net/http"
@@ -298,11 +299,11 @@ func (failParserFactory) Name() string {
 	return "FailParserFactory"
 }
 
-func (failParserFactory) Accepts(input memview.MemView, isEnd bool) (akinet.AcceptDecision, int64) {
-	if input.Index(0, []byte(failProtoHeader)) == 0 {
+func (failParserFactory) Accepts(input *akinet.ParseBuffer) (akinet.AcceptDecision, uint) {
+	if bytes.HasPrefix(input.Bytes(), []byte(failProtoHeader)) {
 		return akinet.Accept, 0
 	}
-	return akinet.Reject, 0
+	return akinet.NeedMoreData, input.Remaining()
 }
 
 func (failParserFactory) CreateParser(id akinet.TCPBidiID, seq, ack reassembly.Sequence) akinet.TCPParser {
@@ -315,8 +316,13 @@ func (failParser) Name() string {
 	return "fail!"
 }
 
-func (failParser) Parse(input memview.MemView, isEnd bool) (akinet.ParsedNetworkContent, memview.MemView, int64, error) {
-	return nil, memview.MemView{}, input.Len(), fmt.Errorf("fail parser always fails")
+func (failParser) Parse(input *akinet.ParseBuffer, isEnd bool) (akinet.ParsedNetworkContent, error) {
+	input.Advance(input.Remaining())
+	return nil, fmt.Errorf("fail parser always fails")
+}
+
+func (failParser) Abort() akinet.ParsedNetworkContent {
+	return nil
 }
 
 // When one message in a call fails to parse, the messages before it are still
@@ -658,6 +664,88 @@ func TestTCPFlowHoleAtStreamEnd(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// feedWithoutEnd delivers inputs to f without isEnd, as when the stream is
+// flushed before it closes, re-supplying the bytes each call keeps.
+func feedWithoutEnd(f *tcpFlow, inputs []string) {
+	sg := &fakeScatterGather{}
+	for _, input := range inputs {
+		sg.data = memview.New([]byte(input))
+		sg.keepFrom = -1
+		f.reassembled(sg)
+
+		if sg.keepFrom >= 0 {
+			all := sg.saved.DeepCopy()
+			all.Append(sg.data)
+			sg.saved = all.SubView(int64(sg.keepFrom), all.Len())
+		} else {
+			sg.saved.Clear()
+		}
+		sg.data.Clear()
+	}
+}
+
+func newHTTPResponseTestFlow(t *testing.T, out chan akinet.ParsedNetworkTraffic) *tcpFlow {
+	t.Helper()
+	pool, err := buffer_pool.MakeBufferPool(1024*1024, 4*1024)
+	if err != nil {
+		t.Fatalf("creating buffer pool: %v", err)
+	}
+	fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{
+		akihttp.NewHTTPResponseParserFactory(pool),
+	})
+	return newTestTCPFlow(out, fs, capturestats.New())
+}
+
+// A stream that ends in the middle of a header block reports the whole
+// partial header, which the parser kept unconsumed, as dropped bytes.
+func TestTCPFlowEndsMidHeaderReportsDroppedBytes(t *testing.T) {
+	inputs := []string{"HTTP/1.1 200 OK\r\n", "Content-Length: 5\r\n"}
+	out := make(chan akinet.ParsedNetworkTraffic, 10)
+	f := newHTTPResponseTestFlow(t, out)
+
+	feedWithoutEnd(f, inputs)
+	f.flushInProgress()
+
+	if len(out) != 1 {
+		t.Fatalf("expected exactly one PNT, got %d", len(out))
+	}
+	want := akinet.DroppedBytes(len(inputs[0]) + len(inputs[1]))
+	if got := (<-out).Content; got != want {
+		t.Errorf("content = %#v, want %#v", got, want)
+	}
+}
+
+// A chunked response that ends in the middle of a chunk-size line is
+// finalized with the chunks received, and the partial line, which the parser
+// kept unconsumed, is reported as dropped bytes.
+func TestTCPFlowEndsMidChunkSizeReportsDroppedBytes(t *testing.T) {
+	const partialLine = "1a"
+	inputs := []string{
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
+		partialLine,
+	}
+	out := make(chan akinet.ParsedNetworkTraffic, 10)
+	f := newHTTPResponseTestFlow(t, out)
+
+	feedWithoutEnd(f, inputs)
+	f.flushInProgress()
+
+	if len(out) != 2 {
+		t.Fatalf("expected exactly two PNTs, got %d", len(out))
+	}
+	resp, ok := (<-out).Content.(akinet.HTTPResponse)
+	if !ok {
+		t.Fatal("expected an HTTP response first")
+	}
+	if got := resp.Body.String(); got != "hello" {
+		t.Errorf("body = %q, want %q", got, "hello")
+	}
+	want := akinet.DroppedBytes(len(partialLine))
+	if got := (<-out).Content; got != want {
+		t.Errorf("content = %#v, want %#v", got, want)
 	}
 }
 
