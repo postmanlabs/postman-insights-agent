@@ -3,6 +3,7 @@ package events
 import (
 	"bytes"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func feed(t *testing.T, a *Adapter, pid uint32, ssl uint64, dir uint8, data []by
 	}
 }
 
-func newTestAdapter(t *testing.T) (*Adapter, chan akinet.ParsedNetworkTraffic) {
+func newTestAdapter(t testing.TB) (*Adapter, chan akinet.ParsedNetworkTraffic) {
 	t.Helper()
 	pool, err := buffer_pool.MakeBufferPool(64*1024*1024, 4096)
 	if err != nil {
@@ -312,6 +313,217 @@ func TestAdapter_GarbageDropsFlow(t *testing.T) {
 	case pnt := <-out:
 		t.Errorf("unexpected emission: %+v", pnt)
 	default:
+	}
+}
+
+// requestWithBigHeader builds a GET request carrying an X-Big header whose
+// value is n bytes long.
+func requestWithBigHeader(n int) []byte {
+	return []byte("GET /big HTTP/1.1\r\nHost: x\r\nX-Big: " + strings.Repeat("a", n) + "\r\n\r\n")
+}
+
+// A header block larger than one event payload stays pending across events
+// until its end arrives, and then parses.
+func TestAdapter_LargeHeaderAcrossEvents(t *testing.T) {
+	a, out := newTestAdapter(t)
+	req := requestWithBigHeader(2*MaxEventPayload + 4*1024)
+
+	feed(t, a, 510, 0xF00D, DirEgress, req)
+
+	select {
+	case pnt := <-out:
+		r, ok := pnt.Content.(akinet.HTTPRequest)
+		if !ok {
+			t.Fatalf("expected HTTPRequest, got %T", pnt.Content)
+		}
+		if r.URL.Path != "/big" {
+			t.Errorf("URL = %v", r.URL)
+		}
+		if got := len(r.Header.Get("X-Big")); got != 2*MaxEventPayload+4*1024 {
+			t.Errorf("X-Big length = %d, want %d", got, 2*MaxEventPayload+4*1024)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out")
+	}
+	if a.FlowsDropped != 0 {
+		t.Errorf("FlowsDropped = %d, want 0", a.FlowsDropped)
+	}
+}
+
+// feedGrowing feeds req one event at a time, starting the flow's pending
+// buffer at startSize so drain has to grow it. It returns the largest pending
+// capacity seen, failing if the bytes held ever exceed the cap.
+func feedGrowing(t *testing.T, a *Adapter, pid uint32, ssl uint64, req []byte, startSize int) int {
+	t.Helper()
+	key := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirEgress}
+
+	feed(t, a, pid, ssl, DirEgress, req[:MaxEventPayload])
+	st := a.flows[key]
+	if st == nil || st.pending == nil {
+		t.Fatal("expected a flow with a pending buffer after the first event")
+	}
+	small := bytes.NewBuffer(make([]byte, 0, startSize))
+	small.Write(st.pending.Bytes())
+	st.pending = small
+
+	var maxSeen int
+	for off := MaxEventPayload; off < len(req); off += MaxEventPayload {
+		end := min(off+MaxEventPayload, len(req))
+		feed(t, a, pid, ssl, DirEgress, req[off:end])
+		if st.pending == nil {
+			// Released: the message completed, or was abandoned.
+			continue
+		}
+		if n := st.pending.Len(); n > MaxPendingBufferSize {
+			t.Fatalf("pending = %d bytes, want <= %d", n, MaxPendingBufferSize)
+		}
+		maxSeen = max(maxSeen, st.pending.Cap())
+	}
+	return maxSeen
+}
+
+// A flow whose pending buffer starts small grows it, one event payload at a
+// time, to fit a large header block.
+func TestAdapter_PendingBufferGrows(t *testing.T) {
+	a, out := newTestAdapter(t)
+	const headerLen = 3*MaxEventPayload + 4*1024
+	req := requestWithBigHeader(headerLen)
+
+	maxSeen := feedGrowing(t, a, 515, 0xF00F, req, 2*MaxEventPayload)
+
+	if maxSeen <= 2*MaxEventPayload {
+		t.Errorf("pending capacity peaked at %d, want growth past %d", maxSeen, 2*MaxEventPayload)
+	}
+	select {
+	case pnt := <-out:
+		r, ok := pnt.Content.(akinet.HTTPRequest)
+		if !ok {
+			t.Fatalf("expected HTTPRequest, got %T", pnt.Content)
+		}
+		if got := len(r.Header.Get("X-Big")); got != headerLen {
+			t.Errorf("X-Big length = %d, want %d", got, headerLen)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out")
+	}
+	if a.FlowsDropped != 0 {
+		t.Errorf("FlowsDropped = %d, want 0", a.FlowsDropped)
+	}
+}
+
+// A growing pending buffer stops at the cap and abandons the message instead
+// of growing without bound.
+func TestAdapter_PendingBufferGrowthCapped(t *testing.T) {
+	a, out := newTestAdapter(t)
+	req := requestWithBigHeader(MaxPendingBufferSize)
+
+	feedGrowing(t, a, 516, 0xF010, req, 2*MaxEventPayload)
+
+	if st := a.flows[FlowKey{PID: 516, SSLCtx: 0xF010, Direction: DirEgress}]; st.pending != nil {
+		t.Errorf("pending = %d bytes, want nil after abandoning the message", st.pending.Len())
+	}
+	select {
+	case pnt := <-out:
+		t.Errorf("unexpected emission: %+v", pnt)
+	default:
+	}
+}
+
+// A header block that outgrows the pending buffer before it ends abandons
+// that message, along with the event that overflowed it, instead of panicking.
+// When the header ends in that event, the flow carries on with the next
+// message.
+func TestAdapter_OversizedHeaderAbandonsMessage(t *testing.T) {
+	a, out := newTestAdapter(t)
+	req := requestWithBigHeader(MaxPendingBufferSize)
+
+	feed(t, a, 520, 0xF00E, DirEgress, req)
+
+	select {
+	case pnt := <-out:
+		t.Errorf("unexpected emission: %+v", pnt)
+	default:
+	}
+
+	feed(t, a, 520, 0xF00E, DirEgress, []byte("GET /next HTTP/1.1\r\nHost: x\r\n\r\n"))
+	select {
+	case pnt := <-out:
+		if r := pnt.Content.(akinet.HTTPRequest); r.URL.Path != "/next" {
+			t.Errorf("URL = %v, want /next", r.URL)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the request after the oversized one")
+	}
+	if a.FlowsDropped != 0 {
+		t.Errorf("FlowsDropped = %d, want 0", a.FlowsDropped)
+	}
+}
+
+// A message that fits in one event is parsed in place: no pending buffer is
+// allocated for it.
+func TestAdapter_SingleEventLeavesNoPending(t *testing.T) {
+	a, out := newTestAdapter(t)
+	req := []byte("GET /one HTTP/1.1\r\nHost: x\r\n\r\n")
+
+	feed(t, a, 530, 0xF011, DirEgress, req)
+
+	<-out
+	if st := a.flows[FlowKey{PID: 530, SSLCtx: 0xF011, Direction: DirEgress}]; st.pending != nil {
+		t.Errorf("pending = %d bytes, want nil", st.pending.Len())
+	}
+}
+
+// Bytes an event leaves unconsumed are kept as pending, and the buffer is
+// released once the next event completes the message.
+func TestAdapter_PendingReleasedAfterMessage(t *testing.T) {
+	a, out := newTestAdapter(t)
+	key := FlowKey{PID: 531, SSLCtx: 0xF012, Direction: DirEgress}
+	req := []byte("GET /split HTTP/1.1\r\nHost: x\r\n\r\n")
+
+	feed(t, a, key.PID, key.SSLCtx, DirEgress, req[:25])
+	st := a.flows[key]
+	if st.pending == nil || st.pending.Len() != 25 {
+		t.Fatalf("pending after first event = %v, want 25 bytes", st.pending)
+	}
+
+	feed(t, a, key.PID, key.SSLCtx, DirEgress, req[25:])
+	select {
+	case pnt := <-out:
+		if r := pnt.Content.(akinet.HTTPRequest); r.URL.Path != "/split" {
+			t.Errorf("URL = %v", r.URL)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out")
+	}
+	if st.pending != nil {
+		t.Errorf("pending = %d bytes after the message, want nil", st.pending.Len())
+	}
+}
+
+// A body spread over several events is consumed as it arrives, so nothing is
+// kept pending between them.
+func TestAdapter_BodyAcrossEventsNotPending(t *testing.T) {
+	a, out := newTestAdapter(t)
+	key := FlowKey{PID: 532, SSLCtx: 0xF013, Direction: DirEgress}
+	body := strings.Repeat("b", 2*MaxEventPayload+100)
+	req := []byte("POST /up HTTP/1.1\r\nHost: x\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body)
+
+	for off := 0; off < len(req); off += MaxEventPayload {
+		end := min(off+MaxEventPayload, len(req))
+		feed(t, a, key.PID, key.SSLCtx, DirEgress, req[off:end])
+		if st := a.flows[key]; st.pending != nil {
+			t.Fatalf("pending = %d bytes after event at %d, want nil", st.pending.Len(), off)
+		}
+	}
+	select {
+	case pnt := <-out:
+		r := pnt.Content.(akinet.HTTPRequest)
+		if r.Body.String() != body {
+			t.Errorf("body length = %d, want %d", r.Body.Len(), len(body))
+		}
+		ReleaseBuffers(r)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out")
 	}
 }
 
@@ -869,5 +1081,91 @@ func TestAdapter_H2BadPath_DroppedAndCounted(t *testing.T) {
 	req := (<-out).Content.(akinet.HTTPRequest)
 	if req.URL.Path != "/ok" || req.URL.RawQuery != "token=s3cr3t" {
 		t.Errorf("Path, RawQuery = %q, %q, want /ok, token=s3cr3t", req.URL.Path, req.URL.RawQuery)
+	}
+}
+
+// sslEvents splits data into egress events of at most MaxEventPayload bytes,
+// as the BPF side does.
+func sslEvents(pid uint32, ssl uint64, data []byte) []*SSLEvent {
+	var evs []*SSLEvent
+	for off := 0; off < len(data); off += MaxEventPayload {
+		end := min(off+MaxEventPayload, len(data))
+		ev := &SSLEvent{
+			PID:         pid,
+			TID:         pid,
+			SSLCtx:      ssl,
+			Direction:   DirEgress,
+			LenCaptured: uint32(end - off),
+			LenTotal:    uint32(end - off),
+			TimestampNS: uint64(off),
+		}
+		copy(ev.Payload[:], data[off:end])
+		evs = append(evs, ev)
+	}
+	return evs
+}
+
+// BenchmarkAdapter_FeedPendingCycle measures Feed over the pending buffer's
+// whole life: a header block that grows it to MaxPendingBufferSize, then
+// small requests that are parsed in place and leave no pending buffer.
+func BenchmarkAdapter_FeedPendingCycle(b *testing.B) {
+	const pid, ssl = 900, 0xBEEF
+	const smallPerCycle = 8
+
+	// The request is exactly MaxPendingBufferSize long and its header block
+	// ends with its last byte, so the pending buffer must hold all of it.
+	overhead := len(requestWithBigHeader(0))
+	big := sslEvents(pid, ssl, requestWithBigHeader(MaxPendingBufferSize-overhead))
+	small := sslEvents(pid, ssl, []byte("GET /small HTTP/1.1\r\nHost: x\r\n\r\n"))
+	cycle := append([]*SSLEvent{}, big...)
+	for range smallPerCycle {
+		cycle = append(cycle, small...)
+	}
+	var cycleBytes int64
+	for _, ev := range cycle {
+		cycleBytes += int64(ev.LenCaptured)
+	}
+
+	a, out := newTestAdapter(b)
+	key := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirEgress}
+	mono := time.Unix(0, 0)
+	feedAll := func(evs []*SSLEvent) int {
+		emitted := 0
+		for _, ev := range evs {
+			a.Feed(ev, mono)
+			for drained := false; !drained; {
+				select {
+				case pnt := <-out:
+					ReleaseBuffers(pnt.Content)
+					emitted++
+				default:
+					drained = true
+				}
+			}
+		}
+		return emitted
+	}
+
+	// Check once, untimed, that a cycle does what it claims: the big request's
+	// last event fills the pending buffer to MaxPendingBufferSize and completes
+	// it, and the buffer is released afterwards.
+	last := len(big) - 1
+	feedAll(big[:last])
+	if st := a.flows[key]; st == nil || st.pending == nil ||
+		st.pending.Len()+int(big[last].LenCaptured) != MaxPendingBufferSize {
+		b.Fatal("pending buffer will not reach MaxPendingBufferSize")
+	}
+	if got := feedAll(cycle[last:]); got != 1+smallPerCycle {
+		b.Fatalf("emitted %d messages, want %d", got, 1+smallPerCycle)
+	}
+	if st := a.flows[key]; st.pending != nil || a.FlowsDropped != 0 {
+		b.Fatalf("pending = %v, FlowsDropped = %d after a cycle, want nil, 0", st.pending, a.FlowsDropped)
+	}
+
+	b.SetBytes(cycleBytes)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		feedAll(cycle)
 	}
 }
