@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/akitasoftware/akita-libs/akinet"
-	"github.com/akitasoftware/akita-libs/memview"
 	"github.com/google/gopacket/reassembly"
 	"github.com/google/uuid"
 
@@ -28,6 +27,13 @@ const javaAgentAliveFor = 2*javatls.HeartbeatInterval + javatls.HeartbeatInterva
 // message could grow unbounded. The value mirrors OBI's `large_buffers`
 // limit at the user-space side.
 const MaxPendingPerFlow = 1 * 1024 * 1024
+
+// The buffer only has hold a one "message" worth plus an event payload.
+// After we receive every payload, we drain it by parsing the buffer.
+// An HTTP parser treats HTTP headers as a "message". For the body, it will
+// consume any amount so the "message" is 1 byte. The worst case is partial
+// headers (minus a byte) and then an event with a full payload.
+const PendingBufferSize = MaxEventPayload * 2
 
 // Adapter feeds decrypted-byte events from a Reader into the existing akinet
 // HTTP/HTTP2 parsers, producing akinet.ParsedNetworkTraffic records that are
@@ -199,19 +205,20 @@ func isHTTPRequestParserFactory(factory akinet.TCPParserFactory) bool {
 
 type flowState struct {
 	parser  akinet.TCPParser
-	pending memview.MemView
+	pending Buffer
 	conn    *tlsConnState
 	// firstSeen is when this flow was first observed (connection-level; used as
 	// a fallback and for GC). msgStart is when the CURRENT message's first byte
 	// arrived — this is what a witness's ObservationTime must use, otherwise
 	// every message on a keep-alive flow inherits the flow's first-ever
 	// timestamp (causing negative processing latency and wrong witness times).
-	firstSeen time.Time
-	msgStart  time.Time
-	lastSeen  time.Time
-	totalIn   int  // total bytes ever observed on this flow
-	dropped   bool // permanent: malformed or oversized
-	ifaceTag  string
+	firstSeen    time.Time
+	msgStart     time.Time
+	lastSeen     time.Time
+	totalIn      int  // total bytes ever observed on this flow
+	dropped      bool // permanent: malformed or oversized
+	ifaceTag     string
+	unrecognized uint // bytes seen so far w/o parser recognition
 
 	// HTTP/2 path: if h2 != nil, all bytes for this flow are routed to
 	// the stateful HTTP/2 decoder instead of the akinet single-use parser.
@@ -299,6 +306,7 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 			conn:      conn,
 			ifaceTag:  fmt.Sprintf("ebpf-pid-%d", ev.PID),
 			pid:       ev.PID,
+			pending:   NewBuffer(PendingBufferSize),
 		}
 		a.flows[key] = st
 		conn.activeFlowCount++
@@ -330,7 +338,7 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 	// or a recognisable frame header (when we attach mid-connection, which is
 	// the common case for gotls because the TLS handshake + preface complete
 	// before the uprobes catch their first non-handshake call).
-	if st.pending.Len() == 0 && (IsHTTP2Preface(ev.Bytes()) || IsHTTP2Frame(ev.Bytes())) {
+	if st.pending.Empty() && (IsHTTP2Preface(ev.Bytes()) || IsHTTP2Frame(ev.Bytes())) {
 		// New-connection detection and the per-connection witness-namespace
 		// (bidiID) regeneration are handled inside h2State.feed() at the client-
 		// preface boundary, because a reused SSL* keeps the same flowState/h2State
@@ -346,13 +354,12 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 
 	// Mark the start of a new message: when there are no buffered bytes for an
 	// in-progress message, this event carries the first byte of the next one.
-	if st.pending.Len() == 0 {
+	if st.pending.Empty() {
 		st.msgStart = ev.Time(monoEpoch)
 	}
 
 	// Copy bytes — the underlying ringbuf record is reused once Feed returns.
-	chunk := append([]byte(nil), ev.Bytes()...)
-	st.pending.Append(memview.New(chunk))
+	st.pending.Append(ev.Bytes())
 
 	a.drain(key, st, ev.Time(monoEpoch), ev.Truncated())
 }
@@ -368,12 +375,11 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 // drift bug). We finalize such a message best-effort (isEnd=true) and, if that
 // fails, abandon just this message's parser while keeping the flow alive.
 func (a *Adapter) drain(key FlowKey, st *flowState, now time.Time, truncated bool) {
-	for st.pending.Len() > 0 && !st.dropped {
+	parseBuf := akinet.NewParseBuffer(st.pending.Bytes())
+
+	for parseBuf.Remaining() > 0 && !st.dropped {
 		if st.parser == nil {
-			factory, decision, discardFront := a.FactorySelector.Select(st.pending, false)
-			if discardFront > 0 {
-				st.pending = st.pending.SubView(discardFront, st.pending.Len())
-			}
+			factory, decision := a.FactorySelector.Select(&parseBuf, false)
 			switch decision {
 			case akinet.Reject:
 				a.dropFlow(key, st)
@@ -386,7 +392,9 @@ func (a *Adapter) drain(key FlowKey, st *flowState, now time.Time, truncated boo
 					a.resetParser(st)
 					return
 				}
-				if st.pending.Len() > MaxPendingPerFlow {
+
+				st.unrecognized += parseBuf.Pos()
+				if st.unrecognized > MaxPendingPerFlow {
 					a.dropFlow(key, st)
 				}
 				return
@@ -402,7 +410,7 @@ func (a *Adapter) drain(key FlowKey, st *flowState, now time.Time, truncated boo
 		// tail is unrecoverable (per the TCPParser contract it then returns a
 		// non-nil result or an error), instead of parking in NeedMoreData and
 		// head-of-line blocking every later message on the same connection.
-		result, unused, _, err := st.parser.Parse(st.pending, truncated)
+		result, err := st.parser.Parse(&parseBuf, truncated)
 		if err != nil {
 			if truncated {
 				// Truncated + unparseable: drop only this message's parser, keep
@@ -414,18 +422,17 @@ func (a *Adapter) drain(key FlowKey, st *flowState, now time.Time, truncated boo
 			a.dropFlow(key, st)
 			return
 		}
+
 		if result == nil {
 			// Only reachable when isEnd=false: parser absorbed all bytes and
 			// awaits more. Clear pending; the next event appends fresh bytes.
-			st.pending.Clear()
-			return
+			break
 		}
 
 		// Got a complete (or best-effort finalized) message. Emit and continue.
 		a.Out <- a.toPNT(st, key, result, now)
 		a.MessagesEmitted++
 		st.parser = nil
-		st.pending = unused
 		if truncated {
 			// The remainder after a truncated SSL call is not a clean message
 			// boundary — don't try to reparse it as a new message.
@@ -435,9 +442,17 @@ func (a *Adapter) drain(key FlowKey, st *flowState, now time.Time, truncated boo
 		// Any leftover (pipelined) bytes belong to the next message, and they
 		// arrived at "now" — start its clock here so it doesn't inherit this
 		// message's start time.
-		if st.pending.Len() > 0 {
+		if parseBuf.Remaining() > 0 {
 			st.msgStart = now
 		}
+	}
+
+	// Whatever the parser consumed (by moving the cursor) can be consumed in pending
+	st.pending.Consume(parseBuf.Pos())
+	st.pending.Compact()
+
+	if st.pending.Free() < MaxEventPayload {
+		panic("did not compact enough")
 	}
 }
 
@@ -612,7 +627,8 @@ func (a *Adapter) finishMessage(key FlowKey, st *flowState, now time.Time) {
 	if st.dropped || st.h2 != nil || st.parser == nil {
 		return
 	}
-	result, _, _, err := st.parser.Parse(st.pending, true)
+	parseBuf := akinet.NewParseBuffer(st.pending.Bytes())
+	result, err := st.parser.Parse(&parseBuf, true)
 	st.parser = nil
 	st.pending.Clear()
 	if err != nil || result == nil {
@@ -652,7 +668,9 @@ func (a *Adapter) Close() {
 		if st.parser == nil {
 			continue
 		}
-		if result, _, _, err := st.parser.Parse(memview.New(nil), true); err == nil && result != nil {
+
+		parseBuf := akinet.NewParseBuffer(nil)
+		if result, err := st.parser.Parse(&parseBuf, true); err == nil && result != nil {
 			ReleaseBuffers(result)
 		}
 		st.parser = nil
