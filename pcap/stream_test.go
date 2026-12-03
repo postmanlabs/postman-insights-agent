@@ -744,6 +744,24 @@ func TestTCPConnectionReportIgnoresStrayPackets(t *testing.T) {
 	}
 }
 
+// A packet carrying both FIN and RST marks the connection reset, not closed.
+func TestTCPConnectionReportFINAndRST(t *testing.T) {
+	h := newConnReportHarness(t, true)
+
+	first := h.send(ip1, ip2, port1, port2, tcpFlags{syn: true}, 100, "")
+	h.send(ip2, ip1, port2, port1, tcpFlags{syn: true, ack: true}, 500, "")
+	last := h.send(ip1, ip2, port1, port2, tcpFlags{fin: true, rst: true, ack: true}, 101, "")
+
+	expected := []akinet.ParsedNetworkTraffic{
+		connReport(ip1, ip2, port1, port2, first, last, akinet.SourceInitiator, akinet.ConnectionReset),
+	}
+	if diff := connReportCmp(expected, h.reports()); diff != "" {
+		t.Errorf("connection reports:\n%s", diff)
+	}
+}
+
+// Without tracking, a full connection produces no connection report, not even
+// when the remaining connections are flushed.
 func TestTCPConnectionNoReport(t *testing.T) {
 	h := newConnReportHarness(t, false)
 
@@ -753,14 +771,7 @@ func TestTCPConnectionNoReport(t *testing.T) {
 	h.send(ip1, ip2, port1, port2, tcpFlags{fin: true, ack: true}, 112, "")
 	h.send(ip2, ip1, port2, port1, tcpFlags{fin: true, ack: true}, 501, "")
 
-	// The connection is reported as soon as both sides have closed it.
-	var expected []akinet.ParsedNetworkTraffic
-	if diff := connReportCmp(expected, h.drain()); diff != "" {
-		t.Errorf("connection reports:\n%s", diff)
-	}
-
-	h.send(ip1, ip2, port1, port2, tcpFlags{ack: true}, 113, "")
 	if got := h.reports(); len(got) != 0 {
-		t.Errorf("expected no report for the final ACK, got %v", got)
+		t.Errorf("expected no connection reports, got %v", got)
 	}
 }

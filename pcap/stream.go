@@ -459,18 +459,19 @@ func (c *tcpStream) ReassemblyComplete(_ reassembly.AssemblerContext) bool {
 }
 
 type trackingTCPStream struct {
-	tcpStream
+	*tcpStream
 
 	// Summary of the connection, reported once in ReassemblyComplete. It starts
-	// at the first packet that passes startsConnection; connFirstDir is that
-	// packet's direction, and the report's source and destination are its own.
+	// at the first packet that passes startsConnection, and the report's source
+	// and destination are that packet's own, unless a later SYN or SYN-ACK
+	// names the initiator.
 	connStarted    bool
 	summary        akinet.ParsedNetworkTraffic
 	summaryContent akinet.TCPConnectionMetadata
 }
 
 func newTrackingTCPStream(stream *tcpStream) *trackingTCPStream {
-	return &trackingTCPStream{tcpStream: *stream}
+	return &trackingTCPStream{tcpStream: stream}
 }
 
 func (c *trackingTCPStream) Accept(tcp *layers.TCP, ci gopacket.CaptureInfo, dir reassembly.TCPFlowDirection, seq reassembly.Sequence, start *bool, ctx reassembly.AssemblerContext) bool {
@@ -518,10 +519,12 @@ func (c *trackingTCPStream) Accept(tcp *layers.TCP, ci gopacket.CaptureInfo, dir
 		}
 	}
 
-	// Don't let a FIN override a previously observed reset.
+	// Don't let a FIN override a previously observed reset. A packet carrying
+	// both FIN and RST marks the connection reset.
 	if tcp.FIN && c.summaryContent.EndState == akinet.ConnectionOpen {
 		c.summaryContent.EndState = akinet.ConnectionClosed
-	} else if tcp.RST {
+	}
+	if tcp.RST {
 		c.summaryContent.EndState = akinet.ConnectionReset
 	}
 

@@ -106,19 +106,9 @@ func setupParseFromInterface(pcap pcapWrapper, signalClose <-chan struct{}, fact
 		return nil, err
 	}
 
-	// Filter out TCP connection metadata. The tests calling this were written
-	// before TCP metadata was introduced.
-	out := make(chan akinet.ParsedNetworkTraffic)
-	go func() {
-		for pkt := range p.ParsedTraffic() {
-			if _, ignore := pkt.Content.(akinet.TCPConnectionMetadata); !ignore {
-				out <- pkt
-			}
-		}
-		close(out)
-	}()
-
-	return out, nil
+	// TCP-connection tracking is off by default, so the parser emits no TCP
+	// metadata for these tests to filter out.
+	return p.ParsedTraffic(), nil
 }
 
 func TestTCPSingleDirection(t *testing.T) {
