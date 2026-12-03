@@ -636,6 +636,16 @@ func (h *connReportHarness) reports() []akinet.ParsedNetworkTraffic {
 	return h.drain()
 }
 
+// Flushes the assembler as ParseFromInterface's ticker does at time now, with
+// the production flush and close timeouts, and returns the reports produced.
+func (h *connReportHarness) tick(now time.Time) []akinet.ParsedNetworkTraffic {
+	h.assembler.FlushWithOptions(reassembly.FlushOptions{
+		T:  now.Add(-time.Duration(StreamTimeoutSeconds) * time.Second),
+		TC: now.Add(-time.Duration(StreamCloseTimeoutSeconds) * time.Second),
+	})
+	return h.drain()
+}
+
 // Returns the TCP-connection reports produced so far, without flushing.
 func (h *connReportHarness) drain() []akinet.ParsedNetworkTraffic {
 	var got []akinet.ParsedNetworkTraffic
@@ -757,6 +767,54 @@ func TestTCPConnectionReportFINAndRST(t *testing.T) {
 	}
 	if diff := connReportCmp(expected, h.reports()); diff != "" {
 		t.Errorf("connection reports:\n%s", diff)
+	}
+}
+
+// A connection whose teardown is never seen is reported once it has been idle
+// for the close timeout, and not before. Activity on either side postpones the
+// report.
+func TestTCPConnectionReportIdleTimeout(t *testing.T) {
+	h := newConnReportHarness(t, true)
+	closeTimeout := time.Duration(StreamCloseTimeoutSeconds) * time.Second
+
+	first := h.send(ip1, ip2, port1, port2, tcpFlags{syn: true}, 100, "")
+	h.send(ip2, ip1, port2, port1, tcpFlags{syn: true, ack: true}, 500, "")
+	idleSince := h.send(ip1, ip2, port1, port2, tcpFlags{ack: true}, 101, "prince|one|")
+
+	// Past the flush timeout, and right up to the close timeout, the
+	// connection is still open.
+	for _, now := range []time.Time{
+		idleSince.Add(time.Duration(StreamTimeoutSeconds)*time.Second + time.Millisecond),
+		idleSince.Add(closeTimeout),
+	} {
+		if got := h.tick(now); len(got) != 0 {
+			t.Fatalf("at %v idle: expected no report, got %v", now.Sub(idleSince), got)
+		}
+	}
+
+	// The server replies just before the close timeout, which restarts it.
+	h.ts = idleSince.Add(closeTimeout - time.Second)
+	last := h.send(ip2, ip1, port2, port1, tcpFlags{ack: true}, 501, "prince|two|")
+	if got := h.tick(idleSince.Add(closeTimeout + time.Millisecond)); len(got) != 0 {
+		t.Fatalf("expected the reply to postpone the report, got %v", got)
+	}
+	if got := h.tick(last.Add(closeTimeout)); len(got) != 0 {
+		t.Fatalf("expected no report before the close timeout since the reply, got %v", got)
+	}
+
+	expected := []akinet.ParsedNetworkTraffic{
+		connReport(ip1, ip2, port1, port2, first, last, akinet.SourceInitiator, akinet.ConnectionOpen),
+	}
+	if diff := connReportCmp(expected, h.tick(last.Add(closeTimeout+time.Millisecond))); diff != "" {
+		t.Errorf("connection reports:\n%s", diff)
+	}
+
+	// The connection is gone: later ticks and the final flush report nothing.
+	if got := h.tick(last.Add(2 * closeTimeout)); len(got) != 0 {
+		t.Errorf("expected no further reports, got %v", got)
+	}
+	if got := h.reports(); len(got) != 0 {
+		t.Errorf("expected no reports from the final flush, got %v", got)
 	}
 }
 
