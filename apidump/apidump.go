@@ -33,7 +33,6 @@ import (
 	"github.com/postmanlabs/postman-insights-agent/plugin"
 	"github.com/postmanlabs/postman-insights-agent/printer"
 	"github.com/postmanlabs/postman-insights-agent/rest"
-	"github.com/postmanlabs/postman-insights-agent/tcp_conn_tracker"
 	"github.com/postmanlabs/postman-insights-agent/telemetry"
 	"github.com/postmanlabs/postman-insights-agent/tls_conn_tracker"
 	"github.com/postmanlabs/postman-insights-agent/trace"
@@ -1408,9 +1407,6 @@ func (a *apidump) Run() error {
 			if args.CollectTCPAndTLSReports {
 				// Process TLS traffic into TLS-connection metadata.
 				collector = tls_conn_tracker.NewCollector(collector)
-
-				// Process TCP-packet metadata into TCP-connection metadata.
-				collector = tcp_conn_tracker.NewCollector(collector)
 			}
 
 			// Compute the share of the page cache that each collection process may use.
@@ -1442,6 +1438,7 @@ func (a *apidump) Run() error {
 					// pcap_pcap_packets_received.
 					reportTelemetryCount,
 					directionHint,
+					args.CollectTCPAndTLSReports,
 				); err != nil {
 					errChan <- interfaceError{
 						interfaceName: interfaceName,

@@ -192,12 +192,6 @@ func readFromPcapFile(file string, pool buffer_pool.BufferPool) ([]akinet.Parsed
 
 	collected := []akinet.ParsedNetworkTraffic{}
 	for c := range p.pntCh {
-		// Remove TCP metadata, which was added after this test was written.
-		if _, ignore := c.Content.(akinet.TCPPacketMetadata); ignore {
-			c.Content.ReleaseBuffers()
-			continue
-		}
-
 		if c.Interface != "fake" {
 			return nil, errors.Errorf("expected interface %q, got %q", "fake", c.Interface)
 		}
