@@ -193,6 +193,11 @@ type h2Stream struct {
 	// grpcBytes counts grpcMessages including their 5-byte prefixes, so a
 	// flood of empty messages still counts against h2MaxStreamBytes.
 	grpcBytes int
+
+	// grpcTruncated is set once the stream outgrows h2MaxStreamBytes or
+	// declares a message over h2MaxGRPCMsgLen. Later DATA is ignored and the
+	// stream emits with the messages kept so far.
+	grpcTruncated bool
 }
 
 // h2MaxStreamBytes bounds the bytes kept per stream: a plain body, or the
@@ -200,8 +205,8 @@ type h2Stream struct {
 const h2MaxStreamBytes = 1 * 1024 * 1024
 
 // h2MaxGRPCMsgLen bounds a single gRPC message's declared length. A larger
-// message could never fit in h2MaxStreamBytes anyway, so rejecting it from
-// the 5-byte prefix avoids buffering up to the stream limit first.
+// message could never fit in h2MaxStreamBytes anyway, so truncating on the
+// 5-byte prefix avoids buffering up to the stream limit first.
 const h2MaxGRPCMsgLen = h2MaxStreamBytes
 
 // h2MaxHeaderBlockBytes bounds the accumulated HEADERS+CONTINUATION bytes of
@@ -604,19 +609,23 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 	// per-message bytes to its event. Partial trailing bytes stay in
 	// st.body until the next DATA frame arrives.
 	if st.isGRPC {
-		st.body = append(st.body, payload...)
-		for {
-			if len(st.body) < 5 {
-				break
-			}
+		// Splitting out messages moves bytes from body to grpcBytes, so only
+		// this append grows what the stream keeps.
+		if len(st.body)+st.grpcBytes+len(payload) > h2MaxStreamBytes {
+			st.truncateGRPC()
+		}
+		if !st.grpcTruncated {
+			st.body = append(st.body, payload...)
+		}
+		for !st.grpcTruncated && len(st.body) >= 5 {
 			compressedFlag := st.body[0]
 			_ = compressedFlag // surfaced via grpc-encoding header; we just demux
 			msgLen := binary.BigEndian.Uint32(st.body[1:5])
 			// Checked before any arithmetic: 5+msgLen wraps in uint32 for
 			// msgLen near 4 GiB.
 			if msgLen > h2MaxGRPCMsgLen {
-				s.budgetErr = h2BudgetExceeded{"grpc message length"}
-				return akinet.ParsedNetworkTraffic{}, false
+				st.truncateGRPC()
+				break
 			}
 			if len(st.body)-5 < int(msgLen) {
 				// Incomplete message — wait for the next DATA frame.
@@ -637,15 +646,17 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 		}
 	}
 
-	if len(st.body)+st.grpcBytes > h2MaxStreamBytes {
-		s.budgetErr = h2BudgetExceeded{"stream retained bytes"}
-		return akinet.ParsedNetworkTraffic{}, false
-	}
-
 	if flags&h2FlagEndStream != 0 {
 		return s.emitStream(streamID, now, ifaceTag)
 	}
 	return akinet.ParsedNetworkTraffic{}, false
+}
+
+// truncateGRPC stops reassembly for the rest of the stream, keeping the
+// messages already split out.
+func (st *h2Stream) truncateGRPC() {
+	st.grpcTruncated = true
+	st.body = nil
 }
 
 // emitStream produces a ParsedNetworkTraffic from a completed stream and
@@ -668,10 +679,11 @@ func (s *h2State) emitStream(streamID uint32, now time.Time, ifaceTag string) (a
 	// concatenation of the protobuf-message payloads with their
 	// length-prefix framing stripped. This matches what an application-
 	// layer gRPC handler observes (the protobuf bytes, not the framing).
-	// We also stamp two synthetic headers so downstream observability can
+	// We also stamp synthetic headers so downstream observability can
 	// tell a gRPC event apart from a plain h2 event:
 	//   x-pi-grpc-messages: <count>
 	//   x-pi-grpc-total-bytes: <bytes>
+	//   x-pi-grpc-truncated: true when either size limit was exceeded
 	body := st.body
 	if st.isGRPC {
 		total := 0
@@ -684,6 +696,9 @@ func (s *h2State) emitStream(streamID uint32, now time.Time, ifaceTag string) (a
 		}
 		st.header.Set("X-Pi-Grpc-Messages", strconv.Itoa(len(st.grpcMessages)))
 		st.header.Set("X-Pi-Grpc-Total-Bytes", strconv.Itoa(total))
+		if st.grpcTruncated {
+			st.header.Set("X-Pi-Grpc-Truncated", "true")
+		}
 	}
 
 	if st.method != "" {
