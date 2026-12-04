@@ -89,6 +89,10 @@ type Adapter struct {
 	MessagesEmitted uint64
 	FlowsDropped    uint64
 
+	// H2FlowsDropped counts flows the HTTP/2 decoder gave up on: a budget
+	// exceeded or a recovered panic. Also counted in FlowsDropped.
+	H2FlowsDropped uint64
+
 	// H2HPACKDesyncs counts HTTP/2 connections whose HPACK context went
 	// irrecoverably desynced (mid-connection attach) and were therefore
 	// dropped. Counted once per flow. Surfaced in ebpf-stats to quantify how
@@ -117,6 +121,7 @@ type Stats struct {
 	MessagesEmitted uint64
 	FlowsDropped    uint64
 	H2HPACKDesyncs  uint64
+	H2FlowsDropped  uint64
 	// EventsFed and BytesFed count the OpenSSL data events fed to the adapter
 	// and their captured bytes, JavaEventsFed the Java data events.
 	EventsFed     uint64
@@ -318,10 +323,7 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 	// feed() may wait indefinitely for 9+length bytes or misalign on the next
 	// frame and corrupt the rest of the connection's decode.
 	if st.h2 != nil {
-		for _, pnt := range st.h2.feed(ev.Bytes(), ev.Time(monoEpoch), st.ifaceTag) {
-			a.emitH2PNT(key, st, pnt)
-		}
-		a.accountH2Desync(st)
+		a.feedH2(key, st, ev, monoEpoch)
 		return
 	}
 
@@ -337,10 +339,7 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 		// (this branch is only hit the first time, or after a GC reset) — see the
 		// preface handling in feed().
 		st.h2 = newH2State(st.conn)
-		for _, pnt := range st.h2.feed(ev.Bytes(), ev.Time(monoEpoch), st.ifaceTag) {
-			a.emitH2PNT(key, st, pnt)
-		}
-		a.accountH2Desync(st)
+		a.feedH2(key, st, ev, monoEpoch)
 		return
 	}
 
@@ -466,6 +465,20 @@ func (a *Adapter) emitH2PNT(key FlowKey, st *flowState, pnt akinet.ParsedNetwork
 	pnt.Direction = directionForPair(pnt.Content, key.Direction)
 	a.Out <- pnt
 	a.MessagesEmitted++
+}
+
+// feedH2 feeds one event to the flow's HTTP/2 decoder and drops the flow if
+// the decoder hit a budget or panicked. Caller holds a.mu.
+func (a *Adapter) feedH2(key FlowKey, st *flowState, ev *SSLEvent, monoEpoch time.Time) {
+	for _, pnt := range st.h2.feed(ev.Bytes(), ev.Time(monoEpoch), st.ifaceTag) {
+		a.emitH2PNT(key, st, pnt)
+	}
+	a.accountH2Desync(st)
+	if st.h2.BudgetErr() != nil && !st.dropped {
+		a.dropFlow(key, st)
+		a.H2FlowsDropped++
+		st.h2 = nil
+	}
 }
 
 // accountH2Desync increments the H2HPACKDesyncs telemetry counter the first
@@ -686,6 +699,7 @@ func (a *Adapter) Stats() Stats {
 		MessagesEmitted: a.MessagesEmitted,
 		FlowsDropped:    a.FlowsDropped,
 		H2HPACKDesyncs:  a.H2HPACKDesyncs,
+		H2FlowsDropped:  a.H2FlowsDropped,
 		EventsFed:       a.eventsFed,
 		BytesFed:        a.bytesFed,
 		JavaEventsFed:   a.javaEventsFed,
