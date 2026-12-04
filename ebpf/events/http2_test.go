@@ -372,33 +372,46 @@ func newTestH2State() *h2State {
 	return newH2State(&tlsConnState{bidiID: akinet.TCPBidiID(uuid.New())})
 }
 
-func TestH2_GRPCLengthNearMaxUint32_LatchesBudgetErrWithoutPanic(t *testing.T) {
-	s := newTestH2State()
-	data := buildDataFrame(1, false, []byte{0, 0xFF, 0xFF, 0xFF, 0xFB, 'x'})
+func TestH2_GRPCLengthOverLimit_TruncatesStream(t *testing.T) {
+	// 0xFFFFFFFB and 0xFFFFFFFF used to panic, 0xFFFFFFFA used to stall.
+	for _, msgLen := range []uint32{0xFFFFFFFA, 0xFFFFFFFB, 0xFFFFFFFF, h2MaxGRPCMsgLen + 1} {
+		s := newTestH2State()
+		prefix := []byte{0, byte(msgLen >> 24), byte(msgLen >> 16), byte(msgLen >> 8), byte(msgLen)}
+		data := buildDataFrame(1, true, append(prefix, 'x'))
 
-	out := s.feed(append(grpcHeaders(t, 1), data...), time.Now(), "iface-1")
+		out := s.feed(append(grpcHeaders(t, 1), data...), time.Now(), "iface-1")
 
-	if len(out) != 0 {
-		t.Errorf("expected no PNT, got %d", len(out))
-	}
-	if err := s.BudgetErr(); err == nil || strings.Contains(err.Error(), "panic") {
-		t.Errorf("BudgetErr = %v, want grpc message length budget error", err)
+		if err := s.BudgetErr(); err != nil {
+			t.Errorf("msgLen=%#x: BudgetErr = %v, want nil", msgLen, err)
+		}
+		if len(out) != 1 {
+			t.Fatalf("msgLen=%#x: expected 1 PNT, got %d", msgLen, len(out))
+		}
+		h := out[0].Content.(akinet.HTTPRequest).Header
+		if h.Get("X-Pi-Grpc-Truncated") != "true" || h.Get("X-Pi-Grpc-Messages") != "0" {
+			t.Errorf("msgLen=%#x: truncated=%q messages=%q, want \"true\" and \"0\"",
+				msgLen, h.Get("X-Pi-Grpc-Truncated"), h.Get("X-Pi-Grpc-Messages"))
+		}
 	}
 }
 
-func TestH2_EmptyGRPCMessageFlood_LatchesBudgetErr(t *testing.T) {
+func TestH2_EmptyGRPCMessageFlood_TruncatesStream(t *testing.T) {
 	s := newTestH2State()
 	s.feed(grpcHeaders(t, 1), time.Now(), "iface-1")
 	empties := make([]byte, 5*10000)
 
-	for i := 0; i < 30 && s.BudgetErr() == nil; i++ {
+	for i := 0; i < 30; i++ {
 		s.feed(buildDataFrame(1, false, empties), time.Now(), "iface-1")
 	}
 
-	if s.BudgetErr() == nil {
-		t.Fatalf("expected budget error after %d empty messages", 30*10000)
+	if err := s.BudgetErr(); err != nil {
+		t.Errorf("BudgetErr = %v, want nil", err)
 	}
-	if n, max := len(s.streams[1].grpcMessages), h2MaxStreamBytes/5+10000; n > max {
+	st := s.streams[1]
+	if !st.grpcTruncated {
+		t.Fatalf("expected stream truncation after %d empty messages", 30*10000)
+	}
+	if n, max := len(st.grpcMessages), h2MaxStreamBytes/5; n > max {
 		t.Errorf("retained %d messages, want <= %d", n, max)
 	}
 }

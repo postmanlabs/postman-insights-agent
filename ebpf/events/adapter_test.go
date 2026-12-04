@@ -547,27 +547,32 @@ func TestAdapter_FedCounters(t *testing.T) {
 	}
 }
 
-func TestAdapter_H2GRPCLengthOverflow_DropsOnlyThatFlow(t *testing.T) {
+// A forged gRPC length truncates only its own stream: the connection's next
+// stream still emits.
+func TestAdapter_H2GRPCLengthOverflow_TruncatesOnlyThatStream(t *testing.T) {
 	a, out := newTestAdapter(t)
-	bad := append([]byte(H2Preface), grpcHeaders(t, 1)...)
-	bad = append(bad, buildDataFrame(1, false, []byte{0, 0xFF, 0xFF, 0xFF, 0xFF})...)
-	good := append([]byte(H2Preface), buildHeadersFrame(t, 1, true, []hpack.HeaderField{
+	data := append([]byte(H2Preface), grpcHeaders(t, 1)...)
+	data = append(data, buildDataFrame(1, true, []byte{0, 0xFF, 0xFF, 0xFF, 0xFF})...)
+	data = append(data, buildHeadersFrame(t, 3, true, []hpack.HeaderField{
 		{Name: ":method", Value: "GET"},
 		{Name: ":path", Value: "/ok"},
 	})...)
 
-	feed(t, a, 600, 0xBAD, DirEgress, bad)
-	feed(t, a, 601, 0x600D, DirEgress, good)
+	feed(t, a, 600, 0xBAD, DirEgress, data)
 
-	if s := a.Stats(); s.H2FlowsDropped != 1 || s.FlowsDropped != 1 {
-		t.Errorf("H2FlowsDropped=%d FlowsDropped=%d, want 1 and 1", s.H2FlowsDropped, s.FlowsDropped)
+	if s := a.Stats(); s.H2FlowsDropped != 0 || s.FlowsDropped != 0 {
+		t.Errorf("H2FlowsDropped=%d FlowsDropped=%d, want 0 and 0", s.H2FlowsDropped, s.FlowsDropped)
 	}
-	select {
-	case pnt := <-out:
-		if req, ok := pnt.Content.(akinet.HTTPRequest); !ok || req.URL.Path != "/ok" {
-			t.Errorf("emitted %+v, want GET /ok", pnt.Content)
+	var paths []string
+	for len(out) > 0 {
+		pnt := <-out
+		req, ok := pnt.Content.(akinet.HTTPRequest)
+		if !ok {
+			t.Fatalf("emitted %T, want HTTPRequest", pnt.Content)
 		}
-	default:
-		t.Error("healthy flow emitted nothing")
+		paths = append(paths, req.URL.Path)
+	}
+	if len(paths) != 2 || paths[0] != "/svc/M" || paths[1] != "/ok" {
+		t.Errorf("emitted paths %v, want [/svc/M /ok]", paths)
 	}
 }
