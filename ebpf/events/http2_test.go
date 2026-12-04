@@ -4,6 +4,7 @@ package events
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -373,25 +374,26 @@ func newTestH2State() *h2State {
 }
 
 func TestH2_GRPCLengthOverLimit_TruncatesStream(t *testing.T) {
-	// 0xFFFFFFFB and 0xFFFFFFFF used to panic, 0xFFFFFFFA used to stall.
 	for _, msgLen := range []uint32{0xFFFFFFFA, 0xFFFFFFFB, 0xFFFFFFFF, h2MaxGRPCMsgLen + 1} {
-		s := newTestH2State()
-		prefix := []byte{0, byte(msgLen >> 24), byte(msgLen >> 16), byte(msgLen >> 8), byte(msgLen)}
-		data := buildDataFrame(1, true, append(prefix, 'x'))
+		t.Run(fmt.Sprintf("%#x_msg_skipped_stream_emits_truncated", msgLen), func(t *testing.T) {
+			s := newTestH2State()
+			prefix := []byte{0, byte(msgLen >> 24), byte(msgLen >> 16), byte(msgLen >> 8), byte(msgLen)}
+			data := buildDataFrame(1, true, append(prefix, 'x'))
 
-		out := s.feed(append(grpcHeaders(t, 1), data...), time.Now(), "iface-1")
+			out := s.feed(append(grpcHeaders(t, 1), data...), time.Now(), "iface-1")
 
-		if err := s.BudgetErr(); err != nil {
-			t.Errorf("msgLen=%#x: BudgetErr = %v, want nil", msgLen, err)
-		}
-		if len(out) != 1 {
-			t.Fatalf("msgLen=%#x: expected 1 PNT, got %d", msgLen, len(out))
-		}
-		h := out[0].Content.(akinet.HTTPRequest).Header
-		if h.Get("X-Pi-Grpc-Truncated") != "true" || h.Get("X-Pi-Grpc-Messages") != "0" {
-			t.Errorf("msgLen=%#x: truncated=%q messages=%q, want \"true\" and \"0\"",
-				msgLen, h.Get("X-Pi-Grpc-Truncated"), h.Get("X-Pi-Grpc-Messages"))
-		}
+			if err := s.BudgetErr(); err != nil {
+				t.Errorf("BudgetErr = %v, want nil", err)
+			}
+			if len(out) != 1 {
+				t.Fatalf("expected 1 PNT, got %d", len(out))
+			}
+			h := out[0].Content.(akinet.HTTPRequest).Header
+			if h.Get("X-Pi-Grpc-Truncated") != "true" || h.Get("X-Pi-Grpc-Messages") != "0" {
+				t.Errorf("truncated=%q messages=%q, want \"true\" and \"0\"",
+					h.Get("X-Pi-Grpc-Truncated"), h.Get("X-Pi-Grpc-Messages"))
+			}
+		})
 	}
 }
 
@@ -431,6 +433,38 @@ func TestH2_RSTStream_EvictsStream(t *testing.T) {
 	}
 }
 
+func TestH2_StreamLimitReached_EvictsLowestStreamID(t *testing.T) {
+	s := newTestH2State()
+	var out []akinet.ParsedNetworkTraffic
+	for id := uint32(1); id < 4000; id += 2 {
+		out = append(out, s.feed(grpcHeaders(t, id), time.Now(), "iface-1")...)
+	}
+
+	final := uint32(4001)
+	done := append(grpcHeaders(t, final), buildDataFrame(final, true, []byte{0, 0, 0, 0, 'x'})...)
+	out = append(out, s.feed(done, time.Now(), "iface-1")...)
+
+	if len(s.streams) > h2MaxStreams {
+		t.Errorf("streams = %d, want <= %d", len(s.streams), h2MaxStreams)
+	}
+	if err := s.BudgetErr(); err != nil {
+		t.Errorf("BudgetErr = %v, want nil", err)
+	}
+	if _, ok := s.streams[1]; ok {
+		t.Error("stream 1 still present, want evicted")
+	}
+	if _, ok := s.streams[3999]; !ok {
+		t.Error("latest unfinished stream evicted, want present")
+	}
+	if len(out) != 1 {
+		t.Fatalf("emitted %d PNTs, want 1", len(out))
+	}
+	req, ok := out[0].Content.(akinet.HTTPRequest)
+	if !ok || req.Seq != int(final) {
+		t.Errorf("emitted stream = %v, want %d", out[0].Content, final)
+	}
+}
+
 func TestH2_ContinuationFlood_LatchesBudgetErr(t *testing.T) {
 	s := newTestH2State()
 	b := rawFrame(h2FrameHeaders, 0, 1, []byte{0x82})
@@ -440,8 +474,8 @@ func TestH2_ContinuationFlood_LatchesBudgetErr(t *testing.T) {
 
 	s.feed(b, time.Now(), "iface-1")
 
-	if s.BudgetErr() == nil {
-		t.Error("expected continuation frames budget error")
+	if err := s.BudgetErr(); err == nil || err.Error() != "http2: budget exceeded: continuation frames" {
+		t.Errorf("BudgetErr = %v, want continuation frames budget error", err)
 	}
 }
 
@@ -454,8 +488,8 @@ func TestH2_HugeHeaderBlock_LatchesBudgetErr(t *testing.T) {
 
 	s.feed(b, time.Now(), "iface-1")
 
-	if s.BudgetErr() == nil {
-		t.Error("expected header block bytes budget error")
+	if err := s.BudgetErr(); err == nil || err.Error() != "http2: budget exceeded: header block bytes" {
+		t.Errorf("BudgetErr = %v, want header block bytes budget error", err)
 	}
 }
 
@@ -465,8 +499,8 @@ func TestH2_IncompleteFrameOverPendingCap_LatchesBudgetErr(t *testing.T) {
 
 	s.feed(append(hdr, make([]byte, h2MaxPendingBytes)...), time.Now(), "iface-1")
 
-	if s.BudgetErr() == nil {
-		t.Error("expected pending bytes budget error")
+	if err := s.BudgetErr(); err == nil || err.Error() != "http2: budget exceeded: pending bytes" {
+		t.Errorf("BudgetErr = %v, want pending bytes budget error", err)
 	}
 }
 

@@ -547,8 +547,6 @@ func TestAdapter_FedCounters(t *testing.T) {
 	}
 }
 
-// A forged gRPC length truncates only its own stream: the connection's next
-// stream still emits.
 func TestAdapter_H2GRPCLengthOverflow_TruncatesOnlyThatStream(t *testing.T) {
 	a, out := newTestAdapter(t)
 	data := append([]byte(H2Preface), grpcHeaders(t, 1)...)

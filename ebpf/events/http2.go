@@ -37,6 +37,7 @@ package events
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -134,9 +135,8 @@ type h2State struct {
 	// block.
 	continuationFrames int
 
-	// budgetErr latches the first per-flow budget violation. feed() keeps
-	// returning normally afterwards; the violation is surfaced here so the
-	// caller can drop only this flow instead of crashing on it.
+	// budgetErr latches the first per-flow budget violation, so the caller
+	// can drop only this flow.
 	budgetErr error
 }
 
@@ -223,8 +223,9 @@ const h2MaxHeaderBlockBytes = 64 * 1024
 const h2MaxContinuationFrames = 32
 
 // h2MaxStreams bounds the number of concurrently open streams remembered per
-// connection. RST_STREAM evicts; streams that complete emit and evict. A peer
-// that opens streams without bound would otherwise grow the map per flow.
+// connection. At the limit the lowest stream ID is evicted: IDs only increase,
+// so it is the oldest, and a cancel (RST_STREAM) is seen only in the
+// direction that sent it, leaving the other direction's entry behind.
 const h2MaxStreams = 1000
 
 // h2MaxPendingBytes bounds pending, the raw bytes buffered while we wait for
@@ -549,9 +550,15 @@ func (s *h2State) finalizeHeaderBlock(now time.Time, ifaceTag string) (akinet.Pa
 
 	st := s.streams[s.headersStreamID]
 	if st == nil {
+		// Eviction is O(h2MaxStreams); track the lowest ID if it shows in profiles.
 		if len(s.streams) >= h2MaxStreams {
-			s.budgetErr = h2BudgetExceeded{"open streams"}
-			return akinet.ParsedNetworkTraffic{}, false
+			lowest := uint32(math.MaxUint32)
+			for id := range s.streams {
+				if id < lowest {
+					lowest = id
+				}
+			}
+			delete(s.streams, lowest)
 		}
 		st = &h2Stream{header: http.Header{}}
 		s.streams[s.headersStreamID] = st
