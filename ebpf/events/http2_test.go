@@ -3,6 +3,7 @@
 package events
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"net/http"
@@ -518,4 +519,100 @@ func FuzzH2Feed(f *testing.F) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// h2RequestFor feeds one HEADERS(END_STREAM) request with the given :path
+// and returns what the decoder emitted.
+func h2RequestFor(t *testing.T, s *h2State, streamID uint32, path string) []akinet.ParsedNetworkTraffic {
+	t.Helper()
+	return s.feed(buildHeadersFrame(t, streamID, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: path},
+		{Name: ":scheme", Value: "https"},
+		{Name: ":authority", Value: "api.example.com"},
+	}), time.Now(), "iface-1")
+}
+
+// TestH2_PathMatchesHTTP1 checks that :path becomes the same URL as the
+// HTTP/1 request line, so the query goes through query redaction instead of
+// staying in the path template.
+func TestH2_PathMatchesHTTP1(t *testing.T) {
+	for _, target := range []string{
+		"/users/42",
+		"/v1/items?token=s3cr3t&user=bob",
+		"/health?probe=1",
+		"/x?",
+		"/a%20b/c?q=a%26b",
+		"/a%2Fb?x=1",
+		"/search?q=1;2&q=3",
+		"*",
+	} {
+		t.Run(target, func(t *testing.T) {
+			h1, err := http.ReadRequest(bufio.NewReader(strings.NewReader(
+				"GET " + target + " HTTP/1.1\r\nHost: api.example.com\r\n\r\n")))
+			if err != nil {
+				t.Fatalf("HTTP/1 parse: %v", err)
+			}
+
+			out := h2RequestFor(t, newTestH2State(), 1, target)
+			if len(out) != 1 {
+				t.Fatalf("expected 1 PNT, got %d", len(out))
+			}
+			req := out[0].Content.(akinet.HTTPRequest)
+			if req.URL.Path != h1.URL.Path || req.URL.RawPath != h1.URL.RawPath ||
+				req.URL.RawQuery != h1.URL.RawQuery || req.URL.ForceQuery != h1.URL.ForceQuery {
+				t.Errorf("URL = {Path: %q, RawPath: %q, RawQuery: %q, ForceQuery: %v}, HTTP/1 gives {%q, %q, %q, %v}",
+					req.URL.Path, req.URL.RawPath, req.URL.RawQuery, req.URL.ForceQuery,
+					h1.URL.Path, h1.URL.RawPath, h1.URL.RawQuery, h1.URL.ForceQuery)
+			}
+			if req.URL.Scheme != "https" || req.URL.Host != "api.example.com" {
+				t.Errorf("Scheme, Host = %q, %q, want https, api.example.com", req.URL.Scheme, req.URL.Host)
+			}
+		})
+	}
+}
+
+// TestH2_MalformedPath_DropsRequest checks that a :path HTTP/1 would reject
+// is dropped and counted, never uploaded with its query in the path, and
+// that the connection keeps decoding.
+func TestH2_MalformedPath_DropsRequest(t *testing.T) {
+	for _, target := range []string{"/%zz?token=s3cr3t", "items?token=s3cr3t"} {
+		t.Run(target, func(t *testing.T) {
+			if _, err := http.ReadRequest(bufio.NewReader(strings.NewReader(
+				"GET " + target + " HTTP/1.1\r\nHost: api.example.com\r\n\r\n"))); err == nil {
+				t.Fatalf("HTTP/1 accepts %q; the test needs a target it rejects", target)
+			}
+
+			s := newTestH2State()
+			if out := h2RequestFor(t, s, 1, target); len(out) != 0 {
+				t.Fatalf("expected the request to be dropped, got %+v", out[0].Content)
+			}
+			if got := s.takeBadPaths(); got != 1 {
+				t.Errorf("bad paths = %d, want 1", got)
+			}
+
+			out := h2RequestFor(t, s, 3, "/ok?x=1")
+			if len(out) != 1 || out[0].Content.(akinet.HTTPRequest).URL.Path != "/ok" {
+				t.Fatalf("next stream on the connection: got %+v", out)
+			}
+		})
+	}
+}
+
+// TestH2_NoPath keeps a request without :path (CONNECT) with an empty URL.
+func TestH2_NoPath(t *testing.T) {
+	s := newTestH2State()
+	out := s.feed(buildHeadersFrame(t, 1, true, []hpack.HeaderField{
+		{Name: ":method", Value: "CONNECT"},
+		{Name: ":authority", Value: "api.example.com:443"},
+	}), time.Now(), "iface-1")
+	if len(out) != 1 {
+		t.Fatalf("expected 1 PNT, got %d", len(out))
+	}
+	if u := out[0].Content.(akinet.HTTPRequest).URL; u.Path != "" || u.RawQuery != "" {
+		t.Errorf("URL = %+v, want no path or query", u)
+	}
+	if got := s.takeBadPaths(); got != 0 {
+		t.Errorf("bad paths = %d, want 0", got)
+	}
 }

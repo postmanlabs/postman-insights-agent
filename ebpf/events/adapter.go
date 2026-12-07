@@ -99,6 +99,10 @@ type Adapter struct {
 	// much H2 traffic we currently cannot decode.
 	H2HPACKDesyncs uint64
 
+	// H2BadPaths counts HTTP/2 requests dropped because their :path is not a
+	// valid request-target (HTTP/1 drops such requests too).
+	H2BadPaths uint64
+
 	// The data events fed to this adapter (OpenSSL: events and their
 	// captured bytes; Java: events), whatever became of them. A NodeCollector
 	// feeds each pod's adapter only that pod's events, so these are the pod's.
@@ -122,6 +126,7 @@ type Stats struct {
 	FlowsDropped    uint64
 	H2HPACKDesyncs  uint64
 	H2FlowsDropped  uint64
+	H2BadPaths      uint64
 	// EventsFed and BytesFed count the OpenSSL data events fed to the adapter
 	// and their captured bytes, JavaEventsFed the Java data events.
 	EventsFed     uint64
@@ -474,6 +479,7 @@ func (a *Adapter) feedH2(key FlowKey, st *flowState, ev *SSLEvent, monoEpoch tim
 		a.emitH2PNT(key, st, pnt)
 	}
 	a.accountH2Desync(st)
+	a.H2BadPaths += st.h2.takeBadPaths()
 	if st.h2.BudgetErr() != nil && !st.dropped {
 		a.dropFlow(key, st)
 		a.H2FlowsDropped++
@@ -700,6 +706,7 @@ func (a *Adapter) Stats() Stats {
 		FlowsDropped:    a.FlowsDropped,
 		H2HPACKDesyncs:  a.H2HPACKDesyncs,
 		H2FlowsDropped:  a.H2FlowsDropped,
+		H2BadPaths:      a.H2BadPaths,
 		EventsFed:       a.eventsFed,
 		BytesFed:        a.bytesFed,
 		JavaEventsFed:   a.javaEventsFed,

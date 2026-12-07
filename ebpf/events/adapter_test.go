@@ -574,3 +574,30 @@ func TestAdapter_H2GRPCLengthOverflow_TruncatesOnlyThatStream(t *testing.T) {
 		t.Errorf("emitted paths %v, want [/svc/M /ok]", paths)
 	}
 }
+
+// An HTTP/2 request with an invalid :path is dropped and counted, and the
+// next request on the connection is emitted with its query split out.
+func TestAdapter_H2BadPath_DroppedAndCounted(t *testing.T) {
+	a, out := newTestAdapter(t)
+	data := append([]byte(H2Preface), buildHeadersFrame(t, 1, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/%zz?token=s3cr3t"},
+	})...)
+	data = append(data, buildHeadersFrame(t, 3, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/ok?token=s3cr3t"},
+	})...)
+
+	feed(t, a, 600, 0xBAD, DirEgress, data)
+
+	if s := a.Stats(); s.H2BadPaths != 1 || s.FlowsDropped != 0 {
+		t.Errorf("H2BadPaths=%d FlowsDropped=%d, want 1 and 0", s.H2BadPaths, s.FlowsDropped)
+	}
+	if len(out) != 1 {
+		t.Fatalf("emitted %d messages, want 1", len(out))
+	}
+	req := (<-out).Content.(akinet.HTTPRequest)
+	if req.URL.Path != "/ok" || req.URL.RawQuery != "token=s3cr3t" {
+		t.Errorf("Path, RawQuery = %q, %q, want /ok, token=s3cr3t", req.URL.Path, req.URL.RawQuery)
+	}
+}
