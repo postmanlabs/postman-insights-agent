@@ -547,6 +547,82 @@ func TestAdapter_FedCounters(t *testing.T) {
 	}
 }
 
+// h2StreamState returns the decoder's epoch and whether the stream is still
+// tracked, under the adapter and decoder locks.
+func h2StreamState(t *testing.T, a *Adapter, key FlowKey, streamID uint32) (uint64, bool) {
+	t.Helper()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	f := a.flows[key]
+	if f == nil || f.h2 == nil {
+		t.Fatal("ingress HTTP/2 decoder missing")
+	}
+	f.h2.mu.Lock()
+	defer f.h2.mu.Unlock()
+	_, ok := f.h2.streams[streamID]
+	return f.h2.epoch, ok
+}
+
+func TestAdapter_H2RSTStream_EvictsStreamFromBothDirections(t *testing.T) {
+	a, _ := newTestAdapter(t)
+	const pid uint32 = 600
+	const ssl uint64 = 0xBAD
+	settings := rawFrame(h2FrameSettings, 0, 0, nil)
+
+	request := append([]byte(H2Preface), settings...)
+	request = append(request, grpcHeaders(t, 1)...)
+	feed(t, a, pid, ssl, DirEgress, request)
+	response := append(settings, buildHeadersFrame(t, 1, false, []hpack.HeaderField{
+		{Name: ":status", Value: "200"},
+		{Name: "content-type", Value: "application/grpc"},
+	})...)
+	feed(t, a, pid, ssl, DirIngress, response)
+
+	key := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirIngress}
+	if _, ok := h2StreamState(t, a, key, 1); !ok {
+		t.Fatal("ingress stream 1 absent before RST_STREAM, want present")
+	}
+
+	reset := rawFrame(h2FrameRstStream, 0, 1, []byte{0, 0, 0, 8})
+	feed(t, a, pid, ssl, DirEgress, reset)
+
+	if _, ok := h2StreamState(t, a, key, 1); ok {
+		t.Error("ingress stream 1 present after egress RST_STREAM, want evicted")
+	}
+}
+
+// A reset seen on a reused SSL* after the new connection's client preface
+// belongs to the new epoch; the other direction still decodes the previous
+// connection and must keep its same-numbered stream.
+func TestAdapter_H2RSTStream_DifferentConnectionEpochs_KeepsPeerStream(t *testing.T) {
+	a, _ := newTestAdapter(t)
+	const pid uint32 = 600
+	const ssl uint64 = 0xBAD
+	settings := rawFrame(h2FrameSettings, 0, 0, nil)
+	response := buildHeadersFrame(t, 1, false, []hpack.HeaderField{
+		{Name: ":status", Value: "200"},
+	})
+
+	request := append([]byte(H2Preface), settings...)
+	request = append(request, grpcHeaders(t, 1)...)
+	feed(t, a, pid, ssl, DirEgress, request)
+	feed(t, a, pid, ssl, DirIngress, append(settings, response...))
+
+	// New connection on the same SSL*: the preface bumps the shared epoch and
+	// only the client-write direction has rolled to it so far.
+	feed(t, a, pid, ssl, DirEgress, append([]byte(H2Preface), settings...))
+	feed(t, a, pid, ssl, DirEgress, rawFrame(h2FrameRstStream, 0, 1, []byte{0, 0, 0, 8}))
+
+	key := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirIngress}
+	epoch, ok := h2StreamState(t, a, key, 1)
+	if epoch != 0 {
+		t.Errorf("ingress epoch=%d, want 0 (previous connection)", epoch)
+	}
+	if !ok {
+		t.Error("ingress stream 1 evicted by a later connection's RST_STREAM, want kept")
+	}
+}
+
 func TestAdapter_H2GRPCLengthOverflow_TruncatesOnlyThatStream(t *testing.T) {
 	a, out := newTestAdapter(t)
 	data := append([]byte(H2Preface), grpcHeaders(t, 1)...)

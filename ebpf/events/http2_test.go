@@ -4,6 +4,7 @@ package events
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"net/http"
 	"strings"
@@ -418,6 +419,73 @@ func TestH2_EmptyGRPCMessageFlood_TruncatesStream(t *testing.T) {
 	}
 }
 
+func TestH2_GRPCDataFrameOverflow(t *testing.T) {
+	tests := []struct {
+		name     string
+		messages []int
+		trailing bool
+	}{
+		{
+			name:     "second_message_in_final_frame_keeps_complete_first_message",
+			messages: []int{h2MaxStreamBytes - 10, 1},
+		},
+		{
+			name:     "trailing_byte_in_final_frame_keeps_largest_complete_message",
+			messages: []int{h2MaxStreamBytes - 5},
+			trailing: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// gRPC message framing: 1 flag byte + 4-byte BE length.
+			var data []byte
+			for _, n := range tc.messages {
+				off := len(data)
+				data = append(data, make([]byte, 5+n)...)
+				binary.BigEndian.PutUint32(data[off+1:off+5], uint32(n))
+			}
+			if tc.trailing {
+				data = append(data, 0)
+			}
+
+			s := newTestH2State()
+			now := time.Now()
+			out := s.feed(grpcHeaders(t, 1), now, "iface-1")
+			// Send DATA in 16 KiB frames (the h2 default max frame size),
+			// leaving the last frame to carry the overflow.
+			const frameSize = 16384
+			tail := len(data) - frameSize
+			for off := 0; off < tail; off += frameSize {
+				end := min(off+frameSize, tail)
+				out = append(out, s.feed(buildDataFrame(1, false, data[off:end]), now, "iface-1")...)
+			}
+			out = append(out, s.feed(buildDataFrame(1, true, data[tail:]), now, "iface-1")...)
+
+			if len(out) != 1 {
+				t.Fatalf("emitted %d PNTs, want 1", len(out))
+			}
+			req, ok := out[0].Content.(akinet.HTTPRequest)
+			if !ok {
+				t.Fatalf("emitted %T, want HTTPRequest", out[0].Content)
+			}
+			want := tc.messages[0]
+			if got := int(req.Body.Len()); got != want {
+				t.Errorf("body length = %d, want %d", got, want)
+			}
+			if got := req.Header.Get("X-Pi-Grpc-Messages"); got != "1" {
+				t.Errorf("X-Pi-Grpc-Messages = %q, want \"1\"", got)
+			}
+			if got := req.Header.Get("X-Pi-Grpc-Total-Bytes"); got != fmt.Sprint(want) {
+				t.Errorf("X-Pi-Grpc-Total-Bytes = %q, want %d", got, want)
+			}
+			if got := req.Header.Get("X-Pi-Grpc-Truncated"); got != "true" {
+				t.Errorf("X-Pi-Grpc-Truncated = %q, want \"true\"", got)
+			}
+		})
+	}
+}
+
 func TestH2_RSTStream_EvictsStream(t *testing.T) {
 	s := newTestH2State()
 	for id := uint32(1); id < 2000; id += 2 {
@@ -433,7 +501,7 @@ func TestH2_RSTStream_EvictsStream(t *testing.T) {
 	}
 }
 
-func TestH2_StreamLimitReached_EvictsLowestStreamID(t *testing.T) {
+func TestH2_StreamLimitReached_EvictsLeastRecentlyActive(t *testing.T) {
 	s := newTestH2State()
 	var out []akinet.ParsedNetworkTraffic
 	for id := uint32(1); id < 4000; id += 2 {
@@ -462,6 +530,48 @@ func TestH2_StreamLimitReached_EvictsLowestStreamID(t *testing.T) {
 	req, ok := out[0].Content.(akinet.HTTPRequest)
 	if !ok || req.Seq != int(final) {
 		t.Errorf("emitted stream = %v, want %d", out[0].Content, final)
+	}
+}
+
+func TestH2_ActiveStreamAtStreamLimit_KeepsActiveStream(t *testing.T) {
+	s := newTestH2State()
+	now := time.Now()
+	out := s.feed(grpcHeaders(t, 1), now, "iface-1")
+	// Each batch opens 100 fresh streams, then touches stream 1, so stream 1
+	// is never the least recently active when the limit trips and eviction runs.
+	const batchSize = 100
+	batches := h2MaxStreams/batchSize + 1
+	message := []byte{0, 0, 0, 0, 3, 'a', 'b', 'c'}
+	for batch := 0; batch < batches; batch++ {
+		// Odd stream IDs, in blocks 2*batchSize wide so batches don't overlap.
+		first := 2*batch*batchSize + 3
+		last := first + 2*batchSize
+		for id := first; id < last; id += 2 {
+			out = append(out, s.feed(grpcHeaders(t, uint32(id)), now, "iface-1")...)
+		}
+		out = append(out, s.feed(buildDataFrame(1, false, message), now, "iface-1")...)
+	}
+	out = append(out, s.feed(buildDataFrame(1, true, message), now, "iface-1")...)
+
+	if err := s.BudgetErr(); err != nil {
+		t.Fatalf("BudgetErr = %v, want nil", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("emitted %d PNTs, want active stream 1's request", len(out))
+	}
+	req, ok := out[0].Content.(akinet.HTTPRequest)
+	if !ok {
+		t.Fatalf("emitted %T, want HTTPRequest", out[0].Content)
+	}
+	if req.Seq != 1 {
+		t.Errorf("emitted stream = %d, want 1", req.Seq)
+	}
+	want := batches + 1
+	if got := req.Header.Get("X-Pi-Grpc-Messages"); got != fmt.Sprint(want) {
+		t.Errorf("X-Pi-Grpc-Messages = %q, want %d", got, want)
+	}
+	if n := len(s.streams); n > h2MaxStreams {
+		t.Errorf("open streams = %d, want <= %d", n, h2MaxStreams)
 	}
 }
 

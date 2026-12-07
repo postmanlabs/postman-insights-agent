@@ -37,7 +37,6 @@ package events
 import (
 	"encoding/binary"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -99,6 +98,11 @@ type h2State struct {
 	// Per-stream state, keyed by stream ID.
 	streams map[uint32]*h2Stream
 
+	// frames orders stream activity instead of a wall clock: the ordering
+	// is deterministic and never ties, so the least-active stream is always
+	// well-defined.
+	frames uint64
+
 	// conn is the shared per-TLS-connection state. The witness namespace
 	// (bidiID) lives here rather than being snapshotted, so that when the
 	// adapter regenerates conn.bidiID for a reused SSL* pointer, BOTH direction
@@ -112,6 +116,11 @@ type h2State struct {
 	// per-connection state so we don't carry stream/HPACK state across
 	// connections. See tlsConnState.h2Epoch.
 	epoch uint64
+
+	// resets holds the stream IDs reset by RST_STREAM since the last
+	// takeResets call. RST_STREAM ends a stream for both peers, so the IDs
+	// must reach the opposite direction's decoder too.
+	resets []uint32
 
 	// hpackErrors counts HEADERS+CONTINUATION decode failures. Non-zero on
 	// a flow strongly suggests we attached mid-connection and missed the
@@ -183,6 +192,10 @@ type h2Stream struct {
 	// Whether HEADERS frame indicated END_STREAM (no body coming).
 	endStreamOnHeaders bool
 
+	// lastActive is the flow's frame counter at the stream's latest HEADERS
+	// or DATA frame; the stream-limit eviction drops the smallest value.
+	lastActive uint64
+
 	// gRPC flag (set when content-type starts with application/grpc).
 	// When true, DATA frame payloads are parsed as length-prefixed gRPC
 	// messages (1 byte compressed flag + 4 bytes BE length + N bytes msg).
@@ -223,9 +236,10 @@ const h2MaxHeaderBlockBytes = 64 * 1024
 const h2MaxContinuationFrames = 32
 
 // h2MaxStreams bounds the number of concurrently open streams remembered per
-// connection. At the limit the lowest stream ID is evicted: IDs only increase,
-// so it is the oldest, and a cancel (RST_STREAM) is seen only in the
-// direction that sent it, leaving the other direction's entry behind.
+// connection. At the limit the least recently active stream is evicted, not
+// the lowest ID: a long-lived streaming RPC opened first keeps the lowest ID,
+// and a cancel (RST_STREAM) is seen only in the direction that sent it, so
+// the other direction's entry survives the cancel and goes stale.
 const h2MaxStreams = 1000
 
 // h2MaxPendingBytes bounds pending, the raw bytes buffered while we wait for
@@ -244,6 +258,31 @@ func newH2State(conn *tlsConnState) *h2State {
 		hpack:   hpack.NewDecoder(4096, nil),
 		streams: map[uint32]*h2Stream{},
 		conn:    conn,
+	}
+}
+
+// takeResets returns the stream IDs reset by RST_STREAM during the last
+// feeds, together with the epoch they were reset in, and clears the record.
+func (s *h2State) takeResets() ([]uint32, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids, epoch := s.resets, s.epoch
+	s.resets = nil
+	return ids, epoch
+}
+
+// resetStreams removes the given stream IDs from this decoder. epoch is the
+// epoch of the decoder that saw the reset: a reset only applies within one
+// connection, so a mismatched epoch means the IDs belong to another
+// connection on a reused SSL* and must not be deleted here.
+func (s *h2State) resetStreams(ids []uint32, epoch uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.epoch != epoch {
+		return
+	}
+	for _, id := range ids {
+		delete(s.streams, id)
 	}
 }
 
@@ -455,6 +494,7 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) (out []akine
 }
 
 func (s *h2State) handleFrame(ftype, flags uint8, streamID uint32, payload []byte, now time.Time, ifaceTag string) (akinet.ParsedNetworkTraffic, bool) {
+	s.frames++
 	switch ftype {
 	case h2FrameHeaders:
 		return s.handleHeaders(flags, streamID, payload, now, ifaceTag)
@@ -464,6 +504,7 @@ func (s *h2State) handleFrame(ftype, flags uint8, streamID uint32, payload []byt
 		return s.handleData(flags, streamID, payload, now, ifaceTag)
 	case h2FrameRstStream:
 		delete(s.streams, streamID)
+		s.resets = append(s.resets, streamID)
 		return akinet.ParsedNetworkTraffic{}, false
 	case h2FrameSettings, h2FramePing, h2FramePriority,
 		h2FrameGoaway, h2FrameWindowUpdate, h2FramePushPromise:
@@ -550,19 +591,22 @@ func (s *h2State) finalizeHeaderBlock(now time.Time, ifaceTag string) (akinet.Pa
 
 	st := s.streams[s.headersStreamID]
 	if st == nil {
-		// Eviction is O(h2MaxStreams); track the lowest ID if it shows in profiles.
+		// Eviction is O(h2MaxStreams); revisit if it shows in profiles.
 		if len(s.streams) >= h2MaxStreams {
-			lowest := uint32(math.MaxUint32)
-			for id := range s.streams {
-				if id < lowest {
-					lowest = id
+			// Every entry's lastActive predates this frame, so s.frames
+			// seeds the minimum.
+			victim, oldest := uint32(0), s.frames
+			for id, other := range s.streams {
+				if other.lastActive < oldest {
+					victim, oldest = id, other.lastActive
 				}
 			}
-			delete(s.streams, lowest)
+			delete(s.streams, victim)
 		}
 		st = &h2Stream{header: http.Header{}}
 		s.streams[s.headersStreamID] = st
 	}
+	st.lastActive = s.frames
 	for _, f := range fields {
 		switch f.Name {
 		case ":method":
@@ -611,6 +655,7 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 		// DATA before HEADERS — drop.
 		return akinet.ParsedNetworkTraffic{}, false
 	}
+	st.lastActive = s.frames
 
 	// For gRPC streams, peel off as many complete length-prefixed messages
 	// as st.body contains. Each message becomes its own entry in
@@ -620,10 +665,13 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 	if st.isGRPC {
 		// Splitting out messages moves bytes from body to grpcBytes, so only
 		// this append grows what the stream keeps.
-		if len(st.body)+st.grpcBytes+len(payload) > h2MaxStreamBytes {
-			st.truncateGRPC()
-		}
+		cut := false
 		if !st.grpcTruncated {
+			avail := h2MaxStreamBytes - len(st.body) - st.grpcBytes
+			if len(payload) > avail {
+				payload = payload[:avail]
+				cut = true
+			}
 			st.body = append(st.body, payload...)
 		}
 		for !st.grpcTruncated && len(st.body) >= 5 {
@@ -644,6 +692,9 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 			st.grpcMessages = append(st.grpcMessages, msg)
 			st.grpcBytes += 5 + len(msg)
 			st.body = st.body[5+msgLen:]
+		}
+		if cut {
+			st.truncateGRPC()
 		}
 	} else {
 		avail := h2MaxStreamBytes - len(st.body)
