@@ -8,10 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akitasoftware/akita-libs/akid"
 	"github.com/akitasoftware/akita-libs/akinet"
 	akihttp "github.com/akitasoftware/akita-libs/akinet/http"
 	"github.com/akitasoftware/akita-libs/buffer_pool"
 	"github.com/akitasoftware/akita-libs/memview"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/reassembly"
@@ -241,7 +244,7 @@ func TestTCPFlow(t *testing.T) {
 func TestTCPFlowFlushAfterGapParsesAllQueuedMessages(t *testing.T) {
 	out := make(chan akinet.ParsedNetworkTraffic, 100)
 	fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{princeParserFactory{}})
-	streamFactory := newTCPStreamFactory(&fakeClock{testTime}, chanSink(out), fs, capturestats.New(), false, nil, nil, "")
+	streamFactory := newTCPStreamFactory(&fakeClock{testTime}, chanSink(out), fs, capturestats.New(), false, nil, nil, "", false)
 	assembler := reassembly.NewAssembler(reassembly.NewStreamPool(streamFactory))
 
 	ts := testTime
@@ -536,9 +539,6 @@ func TestEnqueueCountsDroppedEventsByKind(t *testing.T) {
 		newReq(),
 		newReq(),
 		resp,
-		akinet.TCPPacketMetadata{},
-		akinet.TCPPacketMetadata{},
-		akinet.TCPPacketMetadata{},
 		akinet.TCPConnectionMetadata{},
 		akinet.DroppedBytes(10),
 		akinet.TLSClientHello{},
@@ -551,7 +551,6 @@ func TestEnqueueCountsDroppedEventsByKind(t *testing.T) {
 	want := map[capturestats.PNTKind]uint64{
 		capturestats.PNTKindHTTPRequest:           2,
 		capturestats.PNTKindHTTPResponse:          1,
-		capturestats.PNTKindTCPPacketMetadata:     3,
 		capturestats.PNTKindTCPConnectionMetadata: 1,
 		capturestats.PNTKindUnparsedBytes:         1,
 		capturestats.PNTKindTLSHandshake:          1,
@@ -564,8 +563,8 @@ func TestEnqueueCountsDroppedEventsByKind(t *testing.T) {
 		}
 		sum += snap.PNTDroppedByKind[k]
 	}
-	if sum != snap.PNTDropped || snap.PNTDropped != 10 {
-		t.Fatalf("kinds sum to %d, PNTDropped = %d, want both 10", sum, snap.PNTDropped)
+	if sum != snap.PNTDropped || snap.PNTDropped != 7 {
+		t.Fatalf("kinds sum to %d, PNTDropped = %d, want both 7", sum, snap.PNTDropped)
 	}
 }
 
@@ -587,5 +586,250 @@ func TestEnqueueKeepsBuffersOfDeliveredEvent(t *testing.T) {
 	delivered := <-out
 	if delivered.Content.(akinet.HTTPResponse).Body.Len() == 0 {
 		t.Fatal("delivered event lost its body")
+	}
+}
+
+type tcpFlags struct {
+	syn, ack, fin, rst bool
+}
+
+// Drives an assembler with hand-built TCP packets, one millisecond apart, and
+// returns the TCP-connection reports it produced. The assembler is flushed
+// before returning, so every connection still open is reported.
+type connReportHarness struct {
+	t         *testing.T
+	out       chan akinet.ParsedNetworkTraffic
+	assembler *reassembly.Assembler
+	ts        time.Time
+}
+
+func newConnReportHarness(t *testing.T, trackMetadata bool) *connReportHarness {
+	out := make(chan akinet.ParsedNetworkTraffic, 100)
+	fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{princeParserFactory{}})
+	streamFactory := newTCPStreamFactory(&fakeClock{testTime}, chanSink(out), fs, capturestats.New(), false, nil, nil, "eth0", trackMetadata)
+	return &connReportHarness{
+		t:         t,
+		out:       out,
+		assembler: reassembly.NewAssembler(reassembly.NewStreamPool(streamFactory)),
+		ts:        testTime,
+	}
+}
+
+func (h *connReportHarness) send(src, dst net.IP, srcPort, dstPort int, flags tcpFlags, seq uint32, payload string) time.Time {
+	ethernetLayer, ipLayer, tcpLayer := createPacketLayers(src, dst, srcPort, dstPort, seq)
+	tcpLayer.SYN, tcpLayer.ACK, tcpLayer.FIN, tcpLayer.RST = flags.syn, flags.ack, flags.fin, flags.rst
+	buffer := gopacket.NewSerializeBuffer()
+	gopacket.SerializeLayers(buffer, gopacket.SerializeOptions{FixLengths: true},
+		ethernetLayer, ipLayer, tcpLayer, gopacket.Payload(payload))
+	pkt := gopacket.NewPacket(buffer.Bytes(), layers.LayerTypeEthernet, gopacket.Default)
+
+	ts := h.ts
+	h.ts = h.ts.Add(time.Millisecond)
+	pkt.Metadata().CaptureInfo.Timestamp = ts
+	tcp := pkt.TransportLayer().(*layers.TCP)
+	h.assembler.AssembleWithContext(pkt.NetworkLayer().NetworkFlow(), tcp, contextFromTCPPacket(pkt, tcp))
+	return ts
+}
+
+func (h *connReportHarness) reports() []akinet.ParsedNetworkTraffic {
+	h.assembler.FlushAll()
+	return h.drain()
+}
+
+// Flushes the assembler as ParseFromInterface's ticker does at time now, with
+// the production flush and close timeouts, and returns the reports produced.
+func (h *connReportHarness) tick(now time.Time) []akinet.ParsedNetworkTraffic {
+	h.assembler.FlushWithOptions(reassembly.FlushOptions{
+		T:  now.Add(-time.Duration(StreamTimeoutSeconds) * time.Second),
+		TC: now.Add(-time.Duration(StreamCloseTimeoutSeconds) * time.Second),
+	})
+	return h.drain()
+}
+
+// Returns the TCP-connection reports produced so far, without flushing.
+func (h *connReportHarness) drain() []akinet.ParsedNetworkTraffic {
+	var got []akinet.ParsedNetworkTraffic
+	for len(h.out) > 0 {
+		pnt := <-h.out
+		if c, ok := pnt.Content.(akinet.TCPConnectionMetadata); ok {
+			// Connection IDs are random; check them for presence only.
+			if c.ConnectionID == (akid.ConnectionID{}) {
+				h.t.Errorf("connection report without a connection ID")
+			}
+			c.ConnectionID = akid.ConnectionID{}
+			pnt.Content = c
+			got = append(got, pnt)
+		}
+	}
+	return got
+}
+
+func connReport(src, dst net.IP, srcPort, dstPort int, first, last time.Time, initiator akinet.TCPConnectionInitiator, end akinet.TCPConnectionEndState) akinet.ParsedNetworkTraffic {
+	return akinet.ParsedNetworkTraffic{
+		SrcIP:           src,
+		SrcPort:         srcPort,
+		DstIP:           dst,
+		DstPort:         dstPort,
+		Content:         akinet.TCPConnectionMetadata{Initiator: initiator, EndState: end},
+		ObservationTime: first,
+		FinalPacketTime: last,
+		Interface:       "eth0",
+	}
+}
+
+func connReportCmp(expected, got []akinet.ParsedNetworkTraffic) string {
+	return cmp.Diff(expected, got, cmpopts.EquateComparable(akid.ConnectionID{}))
+}
+
+// A full connection is reported once, when it closes, from its own handshake
+// and teardown. The ACK that follows the teardown arrives on what the assembler
+// takes for a new connection, and must not be reported.
+func TestTCPConnectionReportFullLifetime(t *testing.T) {
+	h := newConnReportHarness(t, true)
+
+	first := h.send(ip1, ip2, port1, port2, tcpFlags{syn: true}, 100, "")
+	h.send(ip2, ip1, port2, port1, tcpFlags{syn: true, ack: true}, 500, "")
+	h.send(ip1, ip2, port1, port2, tcpFlags{ack: true}, 101, "prince|one|")
+	h.send(ip1, ip2, port1, port2, tcpFlags{fin: true, ack: true}, 112, "")
+	last := h.send(ip2, ip1, port2, port1, tcpFlags{fin: true, ack: true}, 501, "")
+
+	// The connection is reported as soon as both sides have closed it.
+	expected := []akinet.ParsedNetworkTraffic{
+		connReport(ip1, ip2, port1, port2, first, last, akinet.SourceInitiator, akinet.ConnectionClosed),
+	}
+	if diff := connReportCmp(expected, h.drain()); diff != "" {
+		t.Errorf("connection reports:\n%s", diff)
+	}
+
+	h.send(ip1, ip2, port1, port2, tcpFlags{ack: true}, 113, "")
+	if got := h.reports(); len(got) != 0 {
+		t.Errorf("expected no report for the final ACK, got %v", got)
+	}
+}
+
+// A connection observed mid-stream has no handshake to name its initiator. Its
+// source is the first packet's, and an RST marks it reset even after a FIN.
+func TestTCPConnectionReportMidStream(t *testing.T) {
+	h := newConnReportHarness(t, true)
+
+	// A stray ACK does not start the connection.
+	h.send(ip1, ip2, port1, port2, tcpFlags{ack: true}, 100, "")
+	first := h.send(ip2, ip1, port2, port1, tcpFlags{ack: true}, 500, "prince|one|")
+	h.send(ip2, ip1, port2, port1, tcpFlags{fin: true, ack: true}, 511, "")
+	last := h.send(ip1, ip2, port1, port2, tcpFlags{rst: true}, 100, "")
+
+	expected := []akinet.ParsedNetworkTraffic{
+		connReport(ip2, ip1, port2, port1, first, last, akinet.UnknownTCPConnectionInitiator, akinet.ConnectionReset),
+	}
+	if diff := connReportCmp(expected, h.reports()); diff != "" {
+		t.Errorf("connection reports:\n%s", diff)
+	}
+}
+
+// The SYN-ACK alone names the initiator when the SYN was missed: the
+// connection's first packet is the server's, so its destination initiated it.
+func TestTCPConnectionReportInitiatorFromSYNACK(t *testing.T) {
+	h := newConnReportHarness(t, true)
+
+	first := h.send(ip2, ip1, port2, port1, tcpFlags{syn: true, ack: true}, 500, "")
+	last := h.send(ip1, ip2, port1, port2, tcpFlags{ack: true}, 101, "prince|one|")
+
+	expected := []akinet.ParsedNetworkTraffic{
+		connReport(ip2, ip1, port2, port1, first, last, akinet.DestInitiator, akinet.ConnectionOpen),
+	}
+	if diff := connReportCmp(expected, h.reports()); diff != "" {
+		t.Errorf("connection reports:\n%s", diff)
+	}
+}
+
+// Only RSTs and pure ACKs: nothing to report.
+func TestTCPConnectionReportIgnoresStrayPackets(t *testing.T) {
+	h := newConnReportHarness(t, true)
+
+	h.send(ip1, ip2, port1, port2, tcpFlags{ack: true}, 100, "")
+	h.send(ip2, ip1, port2, port1, tcpFlags{rst: true}, 500, "")
+
+	if got := h.reports(); len(got) != 0 {
+		t.Errorf("expected no connection reports, got %v", got)
+	}
+}
+
+// A packet carrying both FIN and RST marks the connection reset, not closed.
+func TestTCPConnectionReportFINAndRST(t *testing.T) {
+	h := newConnReportHarness(t, true)
+
+	first := h.send(ip1, ip2, port1, port2, tcpFlags{syn: true}, 100, "")
+	h.send(ip2, ip1, port2, port1, tcpFlags{syn: true, ack: true}, 500, "")
+	last := h.send(ip1, ip2, port1, port2, tcpFlags{fin: true, rst: true, ack: true}, 101, "")
+
+	expected := []akinet.ParsedNetworkTraffic{
+		connReport(ip1, ip2, port1, port2, first, last, akinet.SourceInitiator, akinet.ConnectionReset),
+	}
+	if diff := connReportCmp(expected, h.reports()); diff != "" {
+		t.Errorf("connection reports:\n%s", diff)
+	}
+}
+
+// A connection whose teardown is never seen is reported once it has been idle
+// for the close timeout, and not before. Activity on either side postpones the
+// report.
+func TestTCPConnectionReportIdleTimeout(t *testing.T) {
+	h := newConnReportHarness(t, true)
+	closeTimeout := time.Duration(StreamCloseTimeoutSeconds) * time.Second
+
+	first := h.send(ip1, ip2, port1, port2, tcpFlags{syn: true}, 100, "")
+	h.send(ip2, ip1, port2, port1, tcpFlags{syn: true, ack: true}, 500, "")
+	idleSince := h.send(ip1, ip2, port1, port2, tcpFlags{ack: true}, 101, "prince|one|")
+
+	// Past the flush timeout, and right up to the close timeout, the
+	// connection is still open.
+	for _, now := range []time.Time{
+		idleSince.Add(time.Duration(StreamTimeoutSeconds)*time.Second + time.Millisecond),
+		idleSince.Add(closeTimeout),
+	} {
+		if got := h.tick(now); len(got) != 0 {
+			t.Fatalf("at %v idle: expected no report, got %v", now.Sub(idleSince), got)
+		}
+	}
+
+	// The server replies just before the close timeout, which restarts it.
+	h.ts = idleSince.Add(closeTimeout - time.Second)
+	last := h.send(ip2, ip1, port2, port1, tcpFlags{ack: true}, 501, "prince|two|")
+	if got := h.tick(idleSince.Add(closeTimeout + time.Millisecond)); len(got) != 0 {
+		t.Fatalf("expected the reply to postpone the report, got %v", got)
+	}
+	if got := h.tick(last.Add(closeTimeout)); len(got) != 0 {
+		t.Fatalf("expected no report before the close timeout since the reply, got %v", got)
+	}
+
+	expected := []akinet.ParsedNetworkTraffic{
+		connReport(ip1, ip2, port1, port2, first, last, akinet.SourceInitiator, akinet.ConnectionOpen),
+	}
+	if diff := connReportCmp(expected, h.tick(last.Add(closeTimeout+time.Millisecond))); diff != "" {
+		t.Errorf("connection reports:\n%s", diff)
+	}
+
+	// The connection is gone: later ticks and the final flush report nothing.
+	if got := h.tick(last.Add(2 * closeTimeout)); len(got) != 0 {
+		t.Errorf("expected no further reports, got %v", got)
+	}
+	if got := h.reports(); len(got) != 0 {
+		t.Errorf("expected no reports from the final flush, got %v", got)
+	}
+}
+
+// Without tracking, a full connection produces no connection report, not even
+// when the remaining connections are flushed.
+func TestTCPConnectionNoReport(t *testing.T) {
+	h := newConnReportHarness(t, false)
+
+	h.send(ip1, ip2, port1, port2, tcpFlags{syn: true}, 100, "")
+	h.send(ip2, ip1, port2, port1, tcpFlags{syn: true, ack: true}, 500, "")
+	h.send(ip1, ip2, port1, port2, tcpFlags{ack: true}, 101, "prince|one|")
+	h.send(ip1, ip2, port1, port2, tcpFlags{fin: true, ack: true}, 112, "")
+	h.send(ip2, ip1, port2, port1, tcpFlags{fin: true, ack: true}, 501, "")
+
+	if got := h.reports(); len(got) != 0 {
+		t.Errorf("expected no connection reports, got %v", got)
 	}
 }

@@ -413,9 +413,9 @@ func (h *httpsCapture) close() {
 // the same trace on Postman. There is no second parallel learn session.
 //
 // The eBPF collector chain mirrors the pcap chain (redaction, rate limiting,
-// path/host filters, backend sink) but intentionally omits tls_conn_tracker
-// and tcp_conn_tracker: eBPF delivers already-decrypted plaintext HTTP, not
-// raw TLS records or TCP segments.
+// path/host filters, backend sink) but intentionally omits tls_conn_tracker:
+// eBPF delivers already-decrypted plaintext HTTP, not raw TLS records or TCP
+// connection metadata.
 //
 // `pool` is shared with the pcap pipeline so memview buffers are pooled
 // consistently across both capture paths.

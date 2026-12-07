@@ -72,9 +72,10 @@ type tcpStreamFactory struct {
 	directionHint          *DirectionHint
 	telemetryCountReporter func(string, uint64)
 	interfaceName          string
+	useTracking            bool
 }
 
-func newTCPStreamFactory(clock clockWrapper, sink ParsedNetworkTrafficSink, fs akinet.TCPParserFactorySelector, stats *capturestats.Stats, useSyntheticPairing bool, directionHint *DirectionHint, telemetryCountReporter func(string, uint64), iface string) *tcpStreamFactory {
+func newTCPStreamFactory(clock clockWrapper, sink ParsedNetworkTrafficSink, fs akinet.TCPParserFactorySelector, stats *capturestats.Stats, useSyntheticPairing bool, directionHint *DirectionHint, telemetryCountReporter func(string, uint64), iface string, useTracking bool) *tcpStreamFactory {
 	return &tcpStreamFactory{
 		clock:                  clock,
 		fs:                     fs,
@@ -84,11 +85,18 @@ func newTCPStreamFactory(clock clockWrapper, sink ParsedNetworkTrafficSink, fs a
 		directionHint:          directionHint,
 		telemetryCountReporter: telemetryCountReporter,
 		interfaceName:          iface,
+		useTracking:            useTracking,
 	}
 }
 
 func (fact *tcpStreamFactory) New(netFlow, tcpFlow gopacket.Flow, _ *layers.TCP, _ reassembly.AssemblerContext) reassembly.Stream {
-	return newTCPStream(fact.clock, netFlow, fact.sink, fact.fs, fact.stats, fact.useSyntheticPairing, fact.directionHint, fact.telemetryCountReporter, fact.interfaceName)
+	stream := newTCPStream(fact.clock, netFlow, fact.sink, fact.fs, fact.stats, fact.useSyntheticPairing, fact.directionHint, fact.telemetryCountReporter, fact.interfaceName)
+
+	if fact.useTracking {
+		return newTrackingTCPStream(stream)
+	} else {
+		return stream
+	}
 }
 
 // NetworkTrafficObserver is the callback function type for observing
@@ -124,6 +132,9 @@ type NetworkTrafficParser struct {
 
 	// Optional netns-wide locals for Direction tagging. Nil leaves DirectionUnknown.
 	directionHint *DirectionHint
+
+	// Track per connection stats and emit using akinet.TCPConnectionMetadata
+	trackMetadata bool
 }
 
 func NewNetworkTrafficParser(serviceID akid.ServiceID, traceTags map[tags.Key]string, bufferShare float32, telemetry telemetry.Tracker, stats *capturestats.Stats) *NetworkTrafficParser {
@@ -152,6 +163,10 @@ func (p *NetworkTrafficParser) InstallTelemetryCountReporter(reporter func(strin
 	p.telemetryCountReporter = reporter
 }
 
+func (p *NetworkTrafficParser) TrackMetadata(track bool) {
+	p.trackMetadata = track
+}
+
 // Parses network traffic from an interface.
 // This function will attempt to parse the traffic with the highest level of
 // protocol details as possible. For instance, it will try to piece together
@@ -171,7 +186,7 @@ func (p *NetworkTrafficParser) ParseFromInterface(
 	}
 
 	// Set up assembly
-	streamFactory := newTCPStreamFactory(p.clock, p, akinet.TCPParserFactorySelector(fs), p.stats, p.useSyntheticPairing, p.directionHint, p.telemetryCountReporter, interfaceName)
+	streamFactory := newTCPStreamFactory(p.clock, p, akinet.TCPParserFactorySelector(fs), p.stats, p.useSyntheticPairing, p.directionHint, p.telemetryCountReporter, interfaceName, p.trackMetadata)
 	streamPool := reassembly.NewStreamPool(streamFactory)
 	assembler := reassembly.NewAssembler(streamPool)
 
@@ -366,16 +381,14 @@ func (p *NetworkTrafficParser) Enqueue(t akinet.ParsedNetworkTraffic) {
 
 // pntKindOf classifies the content of a parsed network item so a dropped item
 // can be counted by what it was. A dropped HTTP request or response is lost
-// traffic; a dropped TCP packet metadata item is not, and the two are very
-// different in volume, so the total alone is not interpretable.
+// traffic; a dropped TCP connection metadata item is not, so the total alone
+// is not interpretable.
 func pntKindOf(c akinet.ParsedNetworkContent) capturestats.PNTKind {
 	switch c.(type) {
 	case akinet.HTTPRequest, *akinet.HTTPRequest:
 		return capturestats.PNTKindHTTPRequest
 	case akinet.HTTPResponse, *akinet.HTTPResponse:
 		return capturestats.PNTKindHTTPResponse
-	case akinet.TCPPacketMetadata, *akinet.TCPPacketMetadata:
-		return capturestats.PNTKindTCPPacketMetadata
 	case akinet.TCPConnectionMetadata, *akinet.TCPConnectionMetadata:
 		return capturestats.PNTKindTCPConnectionMetadata
 	case akinet.DroppedBytes, *akinet.DroppedBytes:
