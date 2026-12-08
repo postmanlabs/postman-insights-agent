@@ -685,13 +685,31 @@ func TestH2_HugeHeaderBlock_LatchesBudgetErr(t *testing.T) {
 }
 
 func TestH2_IncompleteFrameOverPendingCap_LatchesBudgetErr(t *testing.T) {
-	s := newTestH2State()
-	hdr := []byte{0xFF, 0xFF, 0xFF, h2FrameHeaders, 0, 0, 0, 0, 1}
+	for _, ftype := range []uint8{h2FrameHeaders, h2FrameContinuation, h2FramePushPromise} {
+		t.Run(fmt.Sprintf("frame_type_%d_latches_budget_err", ftype), func(t *testing.T) {
+			s := newTestH2State()
+			prefix := rawFrame(h2FrameSettings, 0, 0, []byte{0, 4, 0xFF, 0xFF, 0xFF})
+			payload := make([]byte, h2MaxPendingBytes)
+			switch ftype {
+			case h2FrameContinuation:
+				prefix = append(prefix, rawFrame(h2FrameHeaders, 0, 1, []byte{0x82})...)
+			case h2FramePushPromise:
+				prefix = append(prefix, buildHeadersFrame(t, 1, false, []hpack.HeaderField{
+					{Name: ":method", Value: "GET"},
+					{Name: ":path", Value: "/"},
+				})...)
+				binary.BigEndian.PutUint32(payload[:4], 3)
+			}
+			hdr := []byte{0xFF, 0xFF, 0xFF, ftype, 0, 0, 0, 0, 1}
+			data := append(prefix, hdr...)
+			data = append(data, payload...)
 
-	s.feed(append(hdr, make([]byte, h2MaxPendingBytes)...), time.Now(), "iface-1")
+			feedH2Chunks(s, data, time.Now())
 
-	if err := s.BudgetErr(); err == nil || err.Error() != "http2: budget exceeded: pending bytes" {
-		t.Errorf("BudgetErr = %v, want pending bytes budget error", err)
+			if err := s.BudgetErr(); err == nil || err.Error() != "http2: budget exceeded: pending bytes" {
+				t.Errorf("BudgetErr = %v, want pending bytes budget error", err)
+			}
+		})
 	}
 }
 
@@ -949,6 +967,207 @@ func TestH2_HPACKIndexedAmplification_CapsRetainedDecodedHeaderBytesAndKeepsTabl
 	if got := second.Header.Get("X-Padding"); got != strings.Repeat("v", 4000) {
 		t.Errorf("stream 3 X-Padding length = %d, want 4000", len(got))
 	}
+}
+
+func fillH2Streams(t *testing.T, s *h2State) {
+	t.Helper()
+	now := time.Now()
+	for id := uint32(1); id < uint32(2*h2MaxStreams); id += 2 {
+		s.feed(grpcHeaders(t, id), now, "iface-1")
+	}
+}
+
+func TestH2_EndStreamHeadersAtStreamLimit_DoesNotEvictLiveStream(t *testing.T) {
+	s := newTestH2State()
+	fillH2Streams(t, s)
+	const id = 2*h2MaxStreams + 1
+
+	out := s.feed(buildHeadersFrame(t, id, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/at-limit"},
+		{Name: ":scheme", Value: "https"},
+		{Name: ":authority", Value: "example.com"},
+	}), time.Now(), "iface-1")
+
+	if len(out) != 1 {
+		t.Fatalf("emitted %d PNTs, want the complete GET", len(out))
+	}
+	req, ok := out[0].Content.(akinet.HTTPRequest)
+	if !ok {
+		t.Fatalf("emitted %T, want HTTPRequest", out[0].Content)
+	}
+	if req.Method != "GET" || req.URL.Path != "/at-limit" || req.Seq != id {
+		t.Errorf("request = %s %s on stream %d, want GET /at-limit on stream %d", req.Method, req.URL.Path, req.Seq, id)
+	}
+	if _, ok := s.streams[1]; !ok {
+		t.Error("stream 1 evicted by a request that needed no retained stream state")
+	}
+	if n := len(s.streams); n != h2MaxStreams {
+		t.Errorf("open streams = %d, want %d", n, h2MaxStreams)
+	}
+}
+
+func TestH2_LowestStreamTouchedAtLimit_EvictsSecondLowest(t *testing.T) {
+	s := newTestH2State()
+	fillH2Streams(t, s)
+	now := time.Now()
+	s.feed(buildDataFrame(1, false, nil), now, "iface-1")
+	const id = 2*h2MaxStreams + 1
+
+	s.feed(grpcHeaders(t, id), now, "iface-1")
+
+	if _, ok := s.streams[1]; !ok {
+		t.Error("recently active lowest-ID stream was evicted")
+	}
+	if _, ok := s.streams[3]; ok {
+		t.Error("least recently active second-lowest stream is still present")
+	}
+	if _, ok := s.streams[id]; !ok {
+		t.Errorf("new stream %d was not inserted", id)
+	}
+	if n := len(s.streams); n != h2MaxStreams {
+		t.Errorf("open streams = %d, want %d", n, h2MaxStreams)
+	}
+}
+
+func TestH2Feed_NilConnection_RecoversPanicAsBudgetErr(t *testing.T) {
+	s := newTestH2State()
+	s.conn = nil
+
+	out := s.feed(buildHeadersFrame(t, 1, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/panic"},
+	}), time.Now(), "iface-1")
+
+	if len(out) != 0 {
+		t.Errorf("emitted %d PNTs after the decoder panic, want 0", len(out))
+	}
+	if err := s.BudgetErr(); err == nil || !strings.HasPrefix(err.Error(), "http2: decoder panic:") {
+		t.Errorf("BudgetErr = %v, want decoder panic prefix", err)
+	}
+}
+
+func TestH2_ExactlyMaxContinuationFrames_EmitsRequest(t *testing.T) {
+	fields := []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/continued"},
+		{Name: ":scheme", Value: "https"},
+		{Name: ":authority", Value: "example.com"},
+		{Name: "x-padding", Value: strings.Repeat("v", 128), Sensitive: true},
+	}
+	block := buildHeadersFrame(t, 1, true, fields)[9:]
+	parts := h2MaxContinuationFrames + 1
+	if len(block) < parts {
+		t.Fatalf("header block = %d bytes, need at least %d for non-empty fragments", len(block), parts)
+	}
+
+	s := newTestH2State()
+	now := time.Now()
+	var out []akinet.ParsedNetworkTraffic
+	head := rawFrame(h2FrameHeaders, h2FlagEndStream, 1, block[:len(block)/parts])
+	out = append(out, s.feed(head, now, "iface-1")...)
+	for i := 0; i < h2MaxContinuationFrames; i++ {
+		start := (i + 1) * len(block) / parts
+		end := (i + 2) * len(block) / parts
+		flags := uint8(0)
+		if i == h2MaxContinuationFrames-1 {
+			flags = h2FlagEndHeaders
+		}
+		frame := rawFrame(h2FrameContinuation, flags, 1, block[start:end])
+		out = append(out, s.feed(frame, now, "iface-1")...)
+	}
+
+	if err := s.BudgetErr(); err != nil {
+		t.Fatalf("BudgetErr = %v, want nil at exactly %d CONTINUATION frames", err, h2MaxContinuationFrames)
+	}
+	if s.HPACKErrors() != 0 || s.Desynced() {
+		t.Fatalf("HPACK errors = %d, desynced = %v, want a valid decoded block", s.HPACKErrors(), s.Desynced())
+	}
+	if len(out) != 1 {
+		t.Fatalf("emitted %d PNTs, want 1", len(out))
+	}
+	req, ok := out[0].Content.(akinet.HTTPRequest)
+	if !ok {
+		t.Fatalf("emitted %T, want HTTPRequest", out[0].Content)
+	}
+	if req.Method != "GET" || req.URL.Path != "/continued" || req.Host != "example.com" {
+		t.Errorf("request = %s %s host %q, want GET /continued host example.com", req.Method, req.URL.Path, req.Host)
+	}
+}
+
+func TestH2_SingleOversizedHeaderBlock_LatchesBudgetErr(t *testing.T) {
+	frame := buildHeadersFrame(t, 1, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/large-headers"},
+		{Name: ":scheme", Value: "https"},
+		{Name: "x-padding", Value: strings.Repeat("v", 2*h2MaxHeaderBlockBytes), Sensitive: true},
+	})
+	if len(frame)-9 <= h2MaxHeaderBlockBytes {
+		t.Fatalf("header block = %d bytes, want > %d", len(frame)-9, h2MaxHeaderBlockBytes)
+	}
+	if len(frame) > h2MaxPendingBytes {
+		t.Fatalf("frame = %d bytes, want to fit the pending budget %d", len(frame), h2MaxPendingBytes)
+	}
+
+	s := newTestH2State()
+	settings := rawFrame(h2FrameSettings, 0, 0, []byte{0, 4, 0xFF, 0xFF, 0xFF})
+	out := feedH2Chunks(s, append(settings, frame...), time.Now())
+
+	if err := s.BudgetErr(); err == nil || err.Error() != "http2: budget exceeded: header block bytes" {
+		t.Errorf("BudgetErr = %v, want header block bytes budget error", err)
+	}
+	if len(out) != 0 {
+		t.Errorf("emitted %d PNTs from an over-budget header block, want 0", len(out))
+	}
+}
+
+func TestH2ResetStreams_OldEpoch_KeepsNewConnectionStream(t *testing.T) {
+	s := newTestH2State()
+	s.epoch = 1
+	s.conn.h2Epoch = 1
+	s.streams[1] = &h2Stream{}
+
+	s.resetStreams([]uint32{1}, 0)
+
+	if _, ok := s.streams[1]; !ok {
+		t.Error("old connection reset deleted the new connection's stream")
+	}
+}
+
+func FuzzH2FeedChunks(f *testing.F) {
+	request := rawFrame(h2FrameHeaders, h2FlagEndHeaders|h2FlagEndStream, 1, []byte{0x82, 0x84, 0x87, 0x41, 0x8b, 0x9d, 0x29, 0xad, 0x17, 0x18, 0x63, 0xc7, 0x8f, 0x0b, 0x97})
+	f.Add(append([]byte(H2Preface), request...))
+
+	payload := make([]byte, h2MaxPendingBytes+MaxEventPayload)
+	settings := rawFrame(h2FrameSettings, 0, 0, []byte{0, 4, 0xFF, 0xFF, 0xFF})
+	forged := rawFrame(h2FrameHeaders, h2FlagEndHeaders|h2FlagEndStream, 3, []byte{0x82, 0x84, 0x87, 0x41, 0x8b, 0x9d, 0x29, 0xad, 0x17, 0x18, 0x63, 0xc7, 0x8f, 0x0b, 0x97})
+	attack := append(settings, []byte(H2Preface)...)
+	attack = append(attack, forged...)
+	copy(payload[MaxEventPayload-9:], attack)
+	f.Add(rawFrame(h2FrameData, 0, 1, payload))
+
+	continued := rawFrame(h2FrameHeaders, h2FlagEndStream, 1, []byte{0x82})
+	continued = append(continued, rawFrame(h2FrameContinuation, 0, 1, []byte{0x84, 0x87, 0x41, 0x8b, 0x9d, 0x29, 0xad, 0x17, 0x18, 0x63, 0xc7, 0x8f, 0x0b, 0x97})...)
+	continued = append(continued, rawFrame(h2FrameContinuation, h2FlagEndHeaders, 1, nil)...)
+	f.Add(continued)
+
+	f.Fuzz(func(t *testing.T, b []byte) {
+		s := newTestH2State()
+		now := time.Now()
+		for off := 0; off < len(b); {
+			size := int(b[off])
+			if off+1 < len(b) {
+				size = size<<8 | int(b[off+1])
+			}
+			n := MaxEventPayload - size%MaxEventPayload
+			end := min(off+n, len(b))
+			s.feed(b[off:end], now, "iface-1")
+			off = end
+		}
+		if err := s.BudgetErr(); err != nil && strings.HasPrefix(err.Error(), "http2: decoder panic:") {
+			t.Fatal(err)
+		}
+	})
 }
 
 func FuzzH2Feed(f *testing.F) {

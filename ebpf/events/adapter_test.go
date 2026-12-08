@@ -730,6 +730,59 @@ func TestAdapter_H2PrefaceInsideSkippedData_KeepsSharedEpochAndPeerResponse(t *t
 	}
 }
 
+func TestAdapter_H2RecoveredPanic_DropsOnlyThatFlow(t *testing.T) {
+	a, out := newTestAdapter(t)
+	const pid uint32 = 600
+	const badSSL uint64 = 0xBAD
+	const goodSSL uint64 = 0x600D
+	badKey := FlowKey{PID: pid, SSLCtx: badSSL, Direction: DirEgress}
+
+	feed(t, a, pid, badSSL, DirEgress, append([]byte(H2Preface), grpcHeaders(t, 1)...))
+	a.mu.Lock()
+	a.flows[badKey].h2.conn = nil
+	a.mu.Unlock()
+	before := a.Stats()
+
+	feed(t, a, pid, badSSL, DirEgress, grpcHeaders(t, 3))
+
+	stats := a.Stats()
+	if stats.FlowsDropped != before.FlowsDropped+1 || stats.H2FlowsDropped != before.H2FlowsDropped+1 {
+		t.Fatalf("drop counters = (%d, %d), before = (%d, %d), want each +1",
+			stats.FlowsDropped, stats.H2FlowsDropped, before.FlowsDropped, before.H2FlowsDropped)
+	}
+	a.mu.Lock()
+	flow := a.flows[badKey]
+	dropped, h2 := flow.dropped, flow.h2
+	a.mu.Unlock()
+	if !dropped || h2 != nil {
+		t.Errorf("panicking flow dropped = %v, h2 = %p, want true and nil", dropped, h2)
+	}
+
+	request := append([]byte(H2Preface), buildHeadersFrame(t, 1, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/unaffected"},
+		{Name: ":scheme", Value: "https"},
+		{Name: ":authority", Value: "example.com"},
+	})...)
+	feed(t, a, pid, goodSSL, DirEgress, request)
+
+	select {
+	case pnt := <-out:
+		req, ok := pnt.Content.(akinet.HTTPRequest)
+		if !ok {
+			t.Fatalf("other flow emitted %T, want HTTPRequest", pnt.Content)
+		}
+		if req.URL.Path != "/unaffected" || req.Method != "GET" {
+			t.Errorf("other flow request = %s %s, want GET /unaffected", req.Method, req.URL.Path)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("other flow emitted nothing after the first flow's panic")
+	}
+	if stats := a.Stats(); stats.FlowsDropped != before.FlowsDropped+1 || stats.H2FlowsDropped != before.H2FlowsDropped+1 {
+		t.Errorf("healthy flow changed drop counters to (%d, %d)", stats.FlowsDropped, stats.H2FlowsDropped)
+	}
+}
+
 func TestAdapter_H2GRPCLengthOverflow_TruncatesOnlyThatStream(t *testing.T) {
 	a, out := newTestAdapter(t)
 	data := append([]byte(H2Preface), grpcHeaders(t, 1)...)
