@@ -374,6 +374,42 @@ func newTestH2State() *h2State {
 	return newH2State(&tlsConnState{bidiID: akinet.TCPBidiID(uuid.New())})
 }
 
+// retainedHeaderBytes uses the RFC 7541 §4.1 size for each header entry.
+func retainedHeaderBytes(h http.Header) int {
+	n := 0
+	for name, values := range h {
+		for _, value := range values {
+			n += len(name) + len(value) + 32
+		}
+	}
+	return n
+}
+
+func assertHeaderCap(t *testing.T, s *h2State, out []akinet.ParsedNetworkTraffic, n int) []akinet.HTTPRequest {
+	t.Helper()
+	if err := s.BudgetErr(); err != nil {
+		t.Fatalf("BudgetErr = %v, want nil", err)
+	}
+	if s.Desynced() || s.HPACKErrors() != 0 {
+		t.Fatalf("HPACK desynced = %v, errors = %d, want no decode errors", s.Desynced(), s.HPACKErrors())
+	}
+	if len(out) != n {
+		t.Fatalf("emitted %d PNTs, want %d", len(out), n)
+	}
+	reqs := make([]akinet.HTTPRequest, n)
+	for i, pnt := range out {
+		req, ok := pnt.Content.(akinet.HTTPRequest)
+		if !ok {
+			t.Fatalf("PNT %d content = %T, want HTTPRequest", i, pnt.Content)
+		}
+		if got := retainedHeaderBytes(req.Header); got > h2MaxStreamHeaderBytes {
+			t.Errorf("PNT %d retained decoded header bytes = %d, want <= %d", i, got, h2MaxStreamHeaderBytes)
+		}
+		reqs[i] = req
+	}
+	return reqs
+}
+
 func TestH2_GRPCLengthOverLimit_TruncatesStream(t *testing.T) {
 	for _, msgLen := range []uint32{0xFFFFFFFA, 0xFFFFFFFB, 0xFFFFFFFF, h2MaxGRPCMsgLen + 1} {
 		t.Run(fmt.Sprintf("%#x_msg_skipped_stream_emits_truncated", msgLen), func(t *testing.T) {
@@ -533,6 +569,27 @@ func TestH2_StreamLimitReached_EvictsLeastRecentlyActive(t *testing.T) {
 	}
 }
 
+func TestH2_FailedDecodeOnNewStreamAtLimit_KeepsExistingStreams(t *testing.T) {
+	s := newTestH2State()
+	now := time.Now()
+	for id := uint32(1); id < uint32(2*h2MaxStreams); id += 2 {
+		s.feed(grpcHeaders(t, id), now, "iface-1")
+	}
+	newID := uint32(2*h2MaxStreams + 1)
+
+	s.feed(rawFrame(h2FrameHeaders, h2FlagEndHeaders, newID, []byte{0xff, 0x7f}), now, "iface-1")
+
+	if _, ok := s.streams[1]; !ok {
+		t.Error("oldest live stream was evicted")
+	}
+	if _, ok := s.streams[newID]; ok {
+		t.Error("new stream was inserted after failed HPACK decode")
+	}
+	if !s.Desynced() {
+		t.Error("Desynced = false, want true")
+	}
+}
+
 func TestH2_ActiveStreamAtStreamLimit_KeepsActiveStream(t *testing.T) {
 	s := newTestH2State()
 	now := time.Now()
@@ -660,6 +717,91 @@ func TestH2_DataFrameOverPendingLimit_TruncatesOnlyThatStream(t *testing.T) {
 	}
 	if got := req.Body.String(); got != string(msg) {
 		t.Errorf("stream 3 body = %q, want %q", got, msg)
+	}
+}
+
+func TestH2_RepeatedHeadersOnOpenStream_CapsRetainedDecodedHeaderBytes(t *testing.T) {
+	s := newTestH2State()
+	now := time.Now()
+	var out []akinet.ParsedNetworkTraffic
+	out = append(out, s.feed(grpcHeaders(t, 1), now, "iface-1")...)
+
+	value := strings.Repeat("v", 4096)
+	for i := 0; i < 160; i++ {
+		// Without indexing, repeated blocks stay small and leave the dynamic table untouched.
+		block := buildHeadersFrame(t, 1, false, []hpack.HeaderField{
+			{Name: fmt.Sprintf("x-padding-%02d", i), Value: value, Sensitive: true},
+		})
+		if len(block)-9 >= h2MaxHeaderBlockBytes {
+			t.Fatalf("header block = %d bytes, want < %d", len(block)-9, h2MaxHeaderBlockBytes)
+		}
+		out = append(out, s.feed(block, now, "iface-1")...)
+	}
+	out = append(out, s.feed(buildDataFrame(1, true, []byte{0, 0, 0, 0, 0}), now, "iface-1")...)
+
+	reqs := assertHeaderCap(t, s, out, 1)
+	req := reqs[0]
+	if req.Seq != 1 || req.URL.Path != "/svc/M" || req.Method != "POST" {
+		t.Errorf("Seq = %d, Path = %q, Method = %q, want 1, /svc/M, POST", req.Seq, req.URL.Path, req.Method)
+	}
+}
+
+func TestH2_HPACKIndexedAmplification_CapsRetainedDecodedHeaderBytesAndKeepsTableInSync(t *testing.T) {
+	s := newTestH2State()
+	now := time.Now()
+	var out []akinet.ParsedNetworkTraffic
+	var block bytes.Buffer
+	enc := hpack.NewEncoder(&block)
+	for _, f := range []hpack.HeaderField{
+		{Name: ":method", Value: "POST"},
+		// Keep the large entry at index 62.
+		{Name: ":path", Value: "/svc/M", Sensitive: true},
+		{Name: "content-type", Value: "application/grpc", Sensitive: true},
+	} {
+		if err := enc.WriteField(f); err != nil {
+			t.Fatalf("hpack encode: %v", err)
+		}
+	}
+	// One entry below the 4096-byte dynamic-table limit expands on every reference.
+	if err := enc.WriteField(hpack.HeaderField{Name: "x-padding", Value: strings.Repeat("v", 4000)}); err != nil {
+		t.Fatalf("hpack encode: %v", err)
+	}
+	// Index 62 is the first dynamic-table entry and fits the one-byte indexed representation.
+	for i := 0; i < 3000; i++ {
+		block.WriteByte(0xbe)
+	}
+	payload := block.Bytes()
+	if len(payload) >= h2MaxHeaderBlockBytes {
+		t.Fatalf("header block = %d bytes, want < %d", len(payload), h2MaxHeaderBlockBytes)
+	}
+	out = append(out, s.feed(rawFrame(h2FrameHeaders, h2FlagEndHeaders|h2FlagEndStream, 1, payload), now, "iface-1")...)
+
+	var next bytes.Buffer
+	nextEnc := hpack.NewEncoder(&next)
+	for _, f := range []hpack.HeaderField{
+		{Name: ":method", Value: "POST"},
+		{Name: ":path", Value: "/after-amplification", Sensitive: true},
+		{Name: "content-type", Value: "application/grpc", Sensitive: true},
+	} {
+		if err := nextEnc.WriteField(f); err != nil {
+			t.Fatalf("hpack encode: %v", err)
+		}
+	}
+	next.WriteByte(0xbe)
+	frame := rawFrame(h2FrameHeaders, h2FlagEndHeaders|h2FlagEndStream, 3, next.Bytes())
+	out = append(out, s.feed(frame, now, "iface-1")...)
+
+	reqs := assertHeaderCap(t, s, out, 2)
+	first, second := reqs[0], reqs[1]
+	if first.Seq != 1 || first.URL.Path != "/svc/M" {
+		t.Errorf("stream 1 Seq = %d, Path = %q, want 1, /svc/M", first.Seq, first.URL.Path)
+	}
+	if second.Seq != 3 || second.URL.Path != "/after-amplification" || second.Method != "POST" {
+		t.Errorf("stream 3 Seq = %d, Path = %q, Method = %q, want 3, /after-amplification, POST",
+			second.Seq, second.URL.Path, second.Method)
+	}
+	if got := second.Header.Get("X-Padding"); got != strings.Repeat("v", 4000) {
+		t.Errorf("stream 3 X-Padding length = %d, want 4000", len(got))
 	}
 }
 

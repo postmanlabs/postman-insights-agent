@@ -191,6 +191,10 @@ type h2Stream struct {
 	// User headers.
 	header http.Header
 
+	// headerBytes counts retained decoded header bytes across all header blocks,
+	// including trailers.
+	headerBytes int
+
 	// Body bytes accumulated from DATA frames. Capped at h2MaxStreamBytes to
 	// bound memory.
 	body []byte
@@ -235,6 +239,12 @@ const h2MaxGRPCMsgLen = h2MaxStreamBytes
 // CONTINUATION frames, so without this a peer grows headerBlock without
 // bound. Well above any legitimate block — proxies default to 8-64 KB.
 const h2MaxHeaderBlockBytes = 64 * 1024
+
+// h2MaxStreamHeaderBytes is the per-stream budget for decoded header bytes,
+// counted per field as len(name)+len(value)+32 (RFC 7541 §4.1). It bounds both
+// repeated HEADERS on an open stream and HPACK indexed amplification within one
+// block.
+const h2MaxStreamHeaderBytes = 256 * 1024
 
 // h2MaxContinuationFrames bounds the number of CONTINUATION frames in one
 // header block. A flood of tiny frames burns CPU even when each is small;
@@ -629,8 +639,21 @@ func (s *h2State) finalizeHeaderBlock(now time.Time, ifaceTag string) (akinet.Pa
 		return akinet.ParsedNetworkTraffic{}, false
 	}
 
-	fields, err := s.hpack.DecodeFull(s.headerBlock)
+	st := s.streams[s.headersStreamID]
+	isNew := st == nil
+	if isNew {
+		st = &h2Stream{header: http.Header{}}
+	}
+	st.lastActive = s.frames
+	s.hpack.SetEmitEnabled(st.headerBytes < h2MaxStreamHeaderBytes)
+	s.hpack.SetEmitFunc(func(f hpack.HeaderField) {
+		s.retainHeader(st, f)
+	})
+	_, err := s.hpack.Write(s.headerBlock)
 	s.headerBlock = s.headerBlock[:0]
+	if err == nil {
+		err = s.hpack.Close()
+	}
 	if err != nil {
 		// Mid-connection attach: the encoder's HPACK dynamic table was built
 		// across HEADERS frames we never observed, so it has irrecoverably
@@ -642,47 +665,8 @@ func (s *h2State) finalizeHeaderBlock(now time.Time, ifaceTag string) (akinet.Pa
 		return akinet.ParsedNetworkTraffic{}, false
 	}
 
-	st := s.streams[s.headersStreamID]
-	if st == nil {
-		// Eviction is O(h2MaxStreams); revisit if it shows in profiles.
-		if len(s.streams) >= h2MaxStreams {
-			// Every entry's lastActive predates this frame, so s.frames
-			// seeds the minimum.
-			victim, oldest := uint32(0), s.frames
-			for id, other := range s.streams {
-				if other.lastActive < oldest {
-					victim, oldest = id, other.lastActive
-				}
-			}
-			delete(s.streams, victim)
-		}
-		st = &h2Stream{header: http.Header{}}
-		s.streams[s.headersStreamID] = st
-	}
-	st.lastActive = s.frames
-	for _, f := range fields {
-		switch f.Name {
-		case ":method":
-			st.method = f.Value
-		case ":path":
-			st.path = f.Value
-		case ":authority":
-			st.authority = f.Value
-		case ":scheme":
-			st.scheme = f.Value
-		case ":status":
-			if n, err := strconv.Atoi(f.Value); err == nil {
-				st.status = n
-			}
-		default:
-			if !isPseudoHeader(f.Name) {
-				st.header.Add(f.Name, f.Value)
-			}
-			if f.Name == "content-type" && len(f.Value) >= len("application/grpc") &&
-				f.Value[:len("application/grpc")] == "application/grpc" {
-				st.isGRPC = true
-			}
-		}
+	if isNew {
+		s.insertStream(st)
 	}
 	st.endStreamOnHeaders = s.headersEndStream
 
@@ -692,6 +676,54 @@ func (s *h2State) finalizeHeaderBlock(now time.Time, ifaceTag string) (akinet.Pa
 		return s.emitStream(s.headersStreamID, now, ifaceTag)
 	}
 	return akinet.ParsedNetworkTraffic{}, false
+}
+
+// Header emission past the budget is disabled, but decoding must continue to
+// update HPACK's dynamic table.
+func (s *h2State) retainHeader(st *h2Stream, f hpack.HeaderField) {
+	size := len(f.Name) + len(f.Value) + 32
+	if st.headerBytes+size > h2MaxStreamHeaderBytes {
+		s.hpack.SetEmitEnabled(false)
+		return
+	}
+	st.headerBytes += size
+	switch f.Name {
+	case ":method":
+		st.method = f.Value
+	case ":path":
+		st.path = f.Value
+	case ":authority":
+		st.authority = f.Value
+	case ":scheme":
+		st.scheme = f.Value
+	case ":status":
+		if n, err := strconv.Atoi(f.Value); err == nil {
+			st.status = n
+		}
+	default:
+		if !isPseudoHeader(f.Name) {
+			st.header.Add(f.Name, f.Value)
+		}
+		if f.Name == "content-type" && len(f.Value) >= len("application/grpc") &&
+			f.Value[:len("application/grpc")] == "application/grpc" {
+			st.isGRPC = true
+		}
+	}
+}
+
+func (s *h2State) insertStream(st *h2Stream) {
+	// Eviction is O(h2MaxStreams); revisit if it shows in profiles.
+	if len(s.streams) >= h2MaxStreams {
+		// Every entry's lastActive predates this frame, so s.frames seeds the minimum.
+		victim, oldest := uint32(0), s.frames
+		for id, other := range s.streams {
+			if other.lastActive < oldest {
+				victim, oldest = id, other.lastActive
+			}
+		}
+		delete(s.streams, victim)
+	}
+	s.streams[s.headersStreamID] = st
 }
 
 func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now time.Time, ifaceTag string) (akinet.ParsedNetworkTraffic, bool) {
