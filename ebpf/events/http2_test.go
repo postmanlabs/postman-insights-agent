@@ -374,6 +374,30 @@ func newTestH2State() *h2State {
 	return newH2State(&tlsConnState{bidiID: akinet.TCPBidiID(uuid.New())})
 }
 
+func feedH2Chunks(s *h2State, data []byte, now time.Time) (out []akinet.ParsedNetworkTraffic) {
+	for off := 0; off < len(data); off += MaxEventPayload {
+		out = append(out, s.feed(data[off:min(off+MaxEventPayload, len(data))], now, "iface-1")...)
+	}
+	return out
+}
+
+// skippedDataPrefaceAttack returns a DATA frame large enough to enter skip
+// mode, with a forged preface + HEADERS placed so it starts at a capture-event
+// boundary inside the skipped payload. prefixLen counts the bytes fed before
+// this frame, which is what fixes that alignment.
+func skippedDataPrefaceAttack(t *testing.T, prefixLen int) []byte {
+	t.Helper()
+	payload := make([]byte, h2MaxPendingBytes+2*MaxEventPayload)
+	forged := buildHeadersFrame(t, 3, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/forged"},
+	})
+	attack := append([]byte(H2Preface), forged...)
+	offset := MaxEventPayload - (prefixLen+9)%MaxEventPayload
+	copy(payload[offset:], attack)
+	return rawFrame(h2FrameData, 0, 1, payload)
+}
+
 // retainedHeaderBytes uses the RFC 7541 §4.1 size for each header entry.
 func retainedHeaderBytes(h http.Header) int {
 	n := 0
@@ -420,7 +444,7 @@ func TestH2_GRPCLengthOverLimit_TruncatesStream(t *testing.T) {
 			out := s.feed(append(grpcHeaders(t, 1), data...), time.Now(), "iface-1")
 
 			if err := s.BudgetErr(); err != nil {
-				t.Errorf("BudgetErr = %v, want nil", err)
+				t.Fatalf("BudgetErr = %v, want nil; recovered panics have prefix %q", err, "http2: decoder panic:")
 			}
 			if len(out) != 1 {
 				t.Fatalf("expected 1 PNT, got %d", len(out))
@@ -447,7 +471,7 @@ func TestH2_EmptyGRPCMessageFlood_TruncatesStream(t *testing.T) {
 		t.Errorf("BudgetErr = %v, want nil", err)
 	}
 	st := s.streams[1]
-	if !st.grpcTruncated {
+	if !st.truncated {
 		t.Fatalf("expected stream truncation after %d empty messages", 30*10000)
 	}
 	if n, max := len(st.grpcMessages), h2MaxStreamBytes/5; n > max {
@@ -467,7 +491,7 @@ func TestH2_GRPCDataFrameOverflow(t *testing.T) {
 		},
 		{
 			name:     "trailing_byte_in_final_frame_keeps_largest_complete_message",
-			messages: []int{h2MaxStreamBytes - 5},
+			messages: []int{h2MaxGRPCMsgLen},
 			trailing: true,
 		},
 	}
@@ -717,6 +741,128 @@ func TestH2_DataFrameOverPendingLimit_TruncatesOnlyThatStream(t *testing.T) {
 	}
 	if got := req.Body.String(); got != string(msg) {
 		t.Errorf("stream 3 body = %q, want %q", got, msg)
+	}
+}
+
+func TestH2_PrefaceInsideSkippedData_DiscardsPayloadAndKeepsConnection(t *testing.T) {
+	s := newTestH2State()
+	now := time.Now()
+	data := append([]byte(H2Preface), grpcHeaders(t, 1)...)
+	data = append(data, skippedDataPrefaceAttack(t, len(data))...)
+	data = append(data, buildDataFrame(1, true, nil)...)
+
+	out := feedH2Chunks(s, data, now)
+
+	if err := s.BudgetErr(); err != nil {
+		t.Fatalf("BudgetErr = %v, want nil", err)
+	}
+	if s.conn.h2Epoch != 0 {
+		t.Errorf("epoch = %d, want 0", s.conn.h2Epoch)
+	}
+	if len(out) != 1 {
+		t.Fatalf("emitted %d PNTs, want only real stream 1", len(out))
+	}
+	req, ok := out[0].Content.(akinet.HTTPRequest)
+	if !ok {
+		t.Fatalf("emitted %T, want HTTPRequest", out[0].Content)
+	}
+	if req.URL.Path != "/svc/M" || req.Seq != 1 {
+		t.Errorf("path = %q, stream = %d, want /svc/M on stream 1", req.URL.Path, req.Seq)
+	}
+	if req.Header.Get("X-Pi-Grpc-Truncated") != "true" {
+		t.Errorf("X-Pi-Grpc-Truncated = %q, want true", req.Header.Get("X-Pi-Grpc-Truncated"))
+	}
+}
+
+func TestH2_SkippedPlainData_StopsBodyAtGap(t *testing.T) {
+	s := newTestH2State()
+	now := time.Now()
+	data := buildHeadersFrame(t, 1, false, []hpack.HeaderField{
+		{Name: ":method", Value: "POST"},
+		{Name: ":path", Value: "/plain"},
+	})
+	data = append(data, buildDataFrame(1, false, []byte("AAAAAAAAAA"))...)
+	data = append(data, rawFrame(h2FrameData, 0, 1, bytes.Repeat([]byte("B"), h2MaxPendingBytes+MaxEventPayload))...)
+	data = append(data, buildDataFrame(1, true, []byte("CCCCCCCCCC"))...)
+
+	out := feedH2Chunks(s, data, now)
+
+	if err := s.BudgetErr(); err != nil {
+		t.Fatalf("BudgetErr = %v, want nil", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("emitted %d PNTs, want 1", len(out))
+	}
+	req := out[0].Content.(akinet.HTTPRequest)
+	if got := req.Body.String(); got != "AAAAAAAAAA" {
+		t.Errorf("body = %q, want %q without bytes after the skipped frame", got, "AAAAAAAAAA")
+	}
+}
+
+func TestH2_PrefaceAfterSkippedData_RollsConnectionOnce(t *testing.T) {
+	s := newTestH2State()
+	now := time.Now()
+	data := append([]byte(H2Preface), grpcHeaders(t, 1)...)
+	data = append(data, rawFrame(h2FrameData, h2FlagEndStream, 1, make([]byte, h2MaxPendingBytes+MaxEventPayload))...)
+	next := append([]byte(H2Preface), grpcHeaders(t, 1)...)
+	next = append(next, buildDataFrame(1, true, []byte{0, 0, 0, 0, 1, 'x'})...)
+	data = append(data, next...)
+
+	out := feedH2Chunks(s, data, now)
+
+	if s.conn.h2Epoch != 1 {
+		t.Errorf("epoch = %d, want 1", s.conn.h2Epoch)
+	}
+	if s.skipBytes != 0 {
+		t.Errorf("skipBytes = %d after reuse, want 0", s.skipBytes)
+	}
+	if err := s.BudgetErr(); err != nil {
+		t.Fatalf("BudgetErr = %v, want nil", err)
+	}
+	if len(out) != 2 {
+		t.Fatalf("emitted %d PNTs, want old and new requests", len(out))
+	}
+	oldReq := out[0].Content.(akinet.HTTPRequest)
+	newReq := out[1].Content.(akinet.HTTPRequest)
+	if oldReq.StreamID == newReq.StreamID {
+		t.Errorf("old and new StreamID = %s, want distinct connection namespaces", oldReq.StreamID)
+	}
+	if newReq.Body.String() != "x" {
+		t.Errorf("new connection body = %q, want x", newReq.Body.String())
+	}
+}
+
+func TestH2_SharedEpochDuringSkippedData_ResetsSkipState(t *testing.T) {
+	conn := &tlsConnState{bidiID: akinet.TCPBidiID(uuid.New()), h2Seen: true}
+	s := newH2State(conn)
+	now := time.Now()
+	out := feedH2Chunks(s, grpcHeaders(t, 1), now)
+	frame := rawFrame(h2FrameData, h2FlagEndStream, 1, make([]byte, h2MaxPendingBytes+2*MaxEventPayload))
+	out = append(out, feedH2Chunks(s, frame[:MaxEventPayload], now)...)
+	if s.skipBytes == 0 {
+		t.Fatal("oversized DATA did not enter skip mode")
+	}
+
+	conn.h2Epoch++
+	conn.bidiID = akinet.TCPBidiID(uuid.New())
+	newHeaders := buildHeadersFrame(t, 3, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/new-connection"},
+	})
+	out = append(out, feedH2Chunks(s, newHeaders, now)...)
+
+	if err := s.BudgetErr(); err != nil {
+		t.Fatalf("BudgetErr = %v, want nil", err)
+	}
+	if s.skipBytes != 0 {
+		t.Errorf("skipBytes = %d after connection reset, want 0", s.skipBytes)
+	}
+	if len(out) != 1 {
+		t.Fatalf("emitted %d PNTs, want only the new connection request", len(out))
+	}
+	req := out[0].Content.(akinet.HTTPRequest)
+	if req.URL.Path != "/new-connection" || req.StreamID != uuid.UUID(conn.bidiID) {
+		t.Errorf("path = %q, StreamID = %s, want /new-connection under %s", req.URL.Path, req.StreamID, conn.bidiID)
 	}
 }
 

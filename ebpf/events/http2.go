@@ -219,20 +219,20 @@ type h2Stream struct {
 	// flood of empty messages still counts against h2MaxStreamBytes.
 	grpcBytes int
 
-	// grpcTruncated is set once the stream outgrows h2MaxStreamBytes or
-	// declares a message over h2MaxGRPCMsgLen. Later DATA is ignored and the
-	// stream emits with the messages kept so far.
-	grpcTruncated bool
+	// truncated ends body reassembly at a size limit or discarded DATA frame;
+	// later bytes cannot be joined to the retained prefix without inventing a
+	// contiguous body. gRPC keeps only its already-complete messages.
+	truncated bool
 }
 
 // h2MaxStreamBytes bounds the bytes kept per stream: a plain body, or the
 // gRPC messages plus the partial one being reassembled.
 const h2MaxStreamBytes = 1 * 1024 * 1024
 
-// h2MaxGRPCMsgLen bounds a single gRPC message's declared length. A larger
-// message could never fit in h2MaxStreamBytes anyway, so truncating on the
-// 5-byte prefix avoids buffering up to the stream limit first.
-const h2MaxGRPCMsgLen = h2MaxStreamBytes
+// h2MaxGRPCMsgLen is the largest message that fits in h2MaxStreamBytes once
+// its 5-byte prefix is counted. Truncating larger messages on the prefix
+// avoids buffering up to the stream limit first.
+const h2MaxGRPCMsgLen = h2MaxStreamBytes - 5
 
 // h2MaxHeaderBlockBytes bounds the accumulated HEADERS+CONTINUATION bytes of
 // one header block. RFC 7540 sets no limit on a block spread across
@@ -446,25 +446,6 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) (out []akine
 
 	s.pending = append(s.pending, data...)
 
-	// A client preface at the start of pending marks the beginning of a
-	// connection. Because a reused SSL* keeps this same h2State alive across
-	// connections, seeing a preface again means a NEW connection has begun. If
-	// the conn has already carried H2 traffic, roll the shared witness namespace
-	// (bump epoch + regenerate bidiID) so this connection's stream 1/3/5... do
-	// not collide with the previous connection's on witness ID. Then reset our
-	// per-connection decode state (fresh HPACK context — the peer's dynamic
-	// table also resets per connection — and empty stream map).
-	if isH2ClientPreface(s.pending) {
-		if s.conn.h2Seen {
-			s.conn.h2Epoch++
-			s.conn.bidiID = akinet.TCPBidiID(uuid.New())
-		}
-		s.conn.h2Seen = true
-		s.epoch = s.conn.h2Epoch
-		s.resetForNewConnection()
-		s.pending = s.pending[len(H2Preface):]
-	}
-
 	// Peer direction (the one that does NOT carry the client preface, e.g. the
 	// server's SETTINGS side) picks up a connection roll lazily: when it sees
 	// the shared epoch has advanced past the one it last reset at, it resets its
@@ -483,6 +464,13 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) (out []akine
 			if s.skipBytes > 0 {
 				return out
 			}
+		}
+		// Only a frame boundary may start a new connection: payload bytes can
+		// contain the preface at any capture-event split.
+		if isH2ClientPreface(s.pending) {
+			s.rollConnection()
+			s.pending = s.pending[len(H2Preface):]
+			continue
 		}
 		if len(s.pending) < 9 {
 			return out
@@ -525,8 +513,21 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) (out []akine
 	}
 }
 
-// beginSkip truncates a known DATA stream before discarding its payload so
-// complete gRPC messages survive.
+// rollConnection starts a new connection on a reused SSL*. A second preface
+// bumps the shared epoch and regenerates bidiID so this connection's stream
+// 1/3/5... do not collide with the previous one's on witness ID.
+func (s *h2State) rollConnection() {
+	if s.conn.h2Seen {
+		s.conn.h2Epoch++
+		s.conn.bidiID = akinet.TCPBidiID(uuid.New())
+	}
+	s.conn.h2Seen = true
+	s.epoch = s.conn.h2Epoch
+	s.resetForNewConnection()
+}
+
+// beginSkip ends body reassembly before discarding a known stream's DATA
+// payload; only complete gRPC messages and an ungapped plain prefix survive.
 func (s *h2State) beginSkip(ftype, flags uint8, streamID uint32, length int) {
 	s.frames++
 	s.pending = s.pending[9:]
@@ -538,8 +539,9 @@ func (s *h2State) beginSkip(ftype, flags uint8, streamID uint32, length int) {
 	s.skipStreamID = streamID
 	if st := s.streams[streamID]; st != nil {
 		st.lastActive = s.frames
+		st.truncated = true
 		if st.isGRPC {
-			st.truncateGRPC()
+			st.body = nil
 		}
 	}
 }
@@ -751,7 +753,7 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 		// Splitting out messages moves bytes from body to grpcBytes, so only
 		// this append grows what the stream keeps.
 		cut := false
-		if !st.grpcTruncated {
+		if !st.truncated {
 			avail := h2MaxStreamBytes - len(st.body) - st.grpcBytes
 			if len(payload) > avail {
 				payload = payload[:avail]
@@ -759,7 +761,7 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 			}
 			st.body = append(st.body, payload...)
 		}
-		for !st.grpcTruncated && len(st.body) >= 5 {
+		for !st.truncated && len(st.body) >= 5 {
 			compressedFlag := st.body[0]
 			_ = compressedFlag // surfaced via grpc-encoding header; we just demux
 			msgLen := binary.BigEndian.Uint32(st.body[1:5])
@@ -781,7 +783,7 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 		if cut {
 			st.truncateGRPC()
 		}
-	} else {
+	} else if !st.truncated {
 		avail := h2MaxStreamBytes - len(st.body)
 		if avail > 0 {
 			if len(payload) > avail {
@@ -800,7 +802,7 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 // truncateGRPC stops reassembly for the rest of the stream, keeping the
 // messages already split out.
 func (st *h2Stream) truncateGRPC() {
-	st.grpcTruncated = true
+	st.truncated = true
 	st.body = nil
 }
 
@@ -841,7 +843,7 @@ func (s *h2State) emitStream(streamID uint32, now time.Time, ifaceTag string) (a
 		}
 		st.header.Set("X-Pi-Grpc-Messages", strconv.Itoa(len(st.grpcMessages)))
 		st.header.Set("X-Pi-Grpc-Total-Bytes", strconv.Itoa(total))
-		if st.grpcTruncated {
+		if st.truncated {
 			st.header.Set("X-Pi-Grpc-Truncated", "true")
 		}
 	}

@@ -623,6 +623,113 @@ func TestAdapter_H2RSTStream_DifferentConnectionEpochs_KeepsPeerStream(t *testin
 	}
 }
 
+func TestAdapter_H2ContinuationFlood_DropsOnlyOffendingFlow(t *testing.T) {
+	a, out := newTestAdapter(t)
+	const pid uint32 = 600
+	const ssl uint64 = 0xBAD
+	key := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirEgress}
+
+	flood := append([]byte(H2Preface), rawFrame(h2FrameHeaders, 0, 1, []byte{0x82})...)
+	for i := 0; i <= h2MaxContinuationFrames; i++ {
+		flood = append(flood, rawFrame(h2FrameContinuation, 0, 1, []byte{0x84})...)
+	}
+	feed(t, a, pid, ssl, DirEgress, flood)
+
+	stats := a.Stats()
+	if stats.FlowsDropped != 1 || stats.H2FlowsDropped != 1 {
+		t.Fatalf("FlowsDropped = %d, H2FlowsDropped = %d, want 1 and 1", stats.FlowsDropped, stats.H2FlowsDropped)
+	}
+	a.mu.Lock()
+	flow := a.flows[key]
+	dropped, h2 := flow.dropped, flow.h2
+	a.mu.Unlock()
+	if !dropped || h2 != nil {
+		t.Errorf("flow dropped = %v, h2 = %p, want true and nil", dropped, h2)
+	}
+
+	feed(t, a, pid, ssl, DirEgress, buildHeadersFrame(t, 3, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/dropped"},
+	}))
+	stats = a.Stats()
+	if stats.FlowsDropped != 1 || stats.H2FlowsDropped != 1 {
+		t.Errorf("after more bytes FlowsDropped = %d, H2FlowsDropped = %d, want 1 and 1", stats.FlowsDropped, stats.H2FlowsDropped)
+	}
+	select {
+	case pnt := <-out:
+		t.Fatalf("dropped flow emitted %T, want no output", pnt.Content)
+	default:
+	}
+
+	request := append([]byte(H2Preface), buildHeadersFrame(t, 1, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/ok"},
+	})...)
+	feed(t, a, pid, ssl+1, DirEgress, request)
+	select {
+	case pnt := <-out:
+		req, ok := pnt.Content.(akinet.HTTPRequest)
+		if !ok {
+			t.Fatalf("other flow emitted %T, want HTTPRequest", pnt.Content)
+		}
+		if req.URL.Path != "/ok" {
+			t.Errorf("other flow path = %q, want %q", req.URL.Path, "/ok")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("other flow emitted nothing, want HTTPRequest")
+	}
+}
+
+func TestAdapter_H2PrefaceInsideSkippedData_KeepsSharedEpochAndPeerResponse(t *testing.T) {
+	a, out := newTestAdapter(t)
+	const pid uint32 = 600
+	const ssl uint64 = 0xBAD
+	egress := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirEgress}
+	ingress := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirIngress}
+
+	request := append([]byte(H2Preface), grpcHeaders(t, 1)...)
+	feed(t, a, pid, ssl, DirEgress, request)
+	response := buildHeadersFrame(t, 1, false, []hpack.HeaderField{
+		{Name: ":status", Value: "200"},
+	})
+	feed(t, a, pid, ssl, DirIngress, response)
+	feed(t, a, pid, ssl, DirEgress, skippedDataPrefaceAttack(t, 0))
+
+	if epoch, ok := h2StreamState(t, a, ingress, 1); epoch != 0 || !ok {
+		t.Fatalf("ingress epoch = %d, stream present = %v, want 0 and true", epoch, ok)
+	}
+	feed(t, a, pid, ssl, DirEgress, buildDataFrame(1, true, nil))
+	feed(t, a, pid, ssl, DirIngress, buildDataFrame(1, true, []byte("response")))
+
+	var reqs []akinet.HTTPRequest
+	var resps []akinet.HTTPResponse
+	for len(out) > 0 {
+		switch msg := (<-out).Content.(type) {
+		case akinet.HTTPRequest:
+			reqs = append(reqs, msg)
+		case akinet.HTTPResponse:
+			resps = append(resps, msg)
+		default:
+			t.Fatalf("emitted %T, want HTTP request or response", msg)
+		}
+	}
+	if len(reqs) != 1 || reqs[0].URL.Path != "/svc/M" || reqs[0].Seq != 1 {
+		t.Errorf("requests = %+v, want only real /svc/M on stream 1", reqs)
+	}
+	if len(resps) != 1 || resps[0].StatusCode != 200 || resps[0].Body.String() != "response" {
+		t.Fatalf("responses = %+v, want real 200 response with intact body", resps)
+	}
+	if len(reqs) == 1 && len(resps) == 1 && reqs[0].StreamID != resps[0].StreamID {
+		t.Errorf("request StreamID = %s, response = %s, want matching connection", reqs[0].StreamID, resps[0].StreamID)
+	}
+	if epoch, ok := h2StreamState(t, a, egress, 1); epoch != 0 || ok {
+		t.Errorf("egress epoch = %d, completed stream present = %v, want 0 and false", epoch, ok)
+	}
+	if stats := a.Stats(); stats.FlowsDropped != 0 || stats.H2FlowsDropped != 0 {
+		t.Errorf("FlowsDropped = %d, H2FlowsDropped = %d, want 0 and 0", stats.FlowsDropped, stats.H2FlowsDropped)
+	}
+}
+
 func TestAdapter_H2GRPCLengthOverflow_TruncatesOnlyThatStream(t *testing.T) {
 	a, out := newTestAdapter(t)
 	data := append([]byte(H2Preface), grpcHeaders(t, 1)...)
