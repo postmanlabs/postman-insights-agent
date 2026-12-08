@@ -3,13 +3,16 @@
 package events
 
 import (
+	"bytes"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/akitasoftware/akita-libs/akinet"
 	akihttp "github.com/akitasoftware/akita-libs/akinet/http"
 	"github.com/akitasoftware/akita-libs/buffer_pool"
+	"github.com/postmanlabs/postman-insights-agent/printer"
 	"golang.org/x/net/http2/hpack"
 )
 
@@ -639,6 +642,9 @@ func TestAdapter_H2ContinuationFlood_DropsOnlyOffendingFlow(t *testing.T) {
 	if stats.FlowsDropped != 1 || stats.H2FlowsDropped != 1 {
 		t.Fatalf("FlowsDropped = %d, H2FlowsDropped = %d, want 1 and 1", stats.FlowsDropped, stats.H2FlowsDropped)
 	}
+	if stats.H2DecoderPanics != 0 {
+		t.Errorf("H2DecoderPanics = %d after a budget drop, want 0", stats.H2DecoderPanics)
+	}
 	a.mu.Lock()
 	flow := a.flows[key]
 	dropped, h2 := flow.dropped, flow.h2
@@ -780,6 +786,36 @@ func TestAdapter_H2RecoveredPanic_DropsOnlyThatFlow(t *testing.T) {
 	}
 	if stats := a.Stats(); stats.FlowsDropped != before.FlowsDropped+1 || stats.H2FlowsDropped != before.H2FlowsDropped+1 {
 		t.Errorf("healthy flow changed drop counters to (%d, %d)", stats.FlowsDropped, stats.H2FlowsDropped)
+	}
+}
+
+func TestAdapter_H2RecoveredPanics_CountsEachAndLogsStackOnce(t *testing.T) {
+	var logs bytes.Buffer
+	prev := printer.Stderr
+	printer.Stderr = printer.NewP(&logs)
+	t.Cleanup(func() { printer.Stderr = prev })
+
+	a, _ := newTestAdapter(t)
+	const pid uint32 = 600
+	for _, ssl := range []uint64{0xBAD, 0xBAD2} {
+		feed(t, a, pid, ssl, DirEgress, append([]byte(H2Preface), grpcHeaders(t, 1)...))
+		a.mu.Lock()
+		a.flows[FlowKey{PID: pid, SSLCtx: ssl, Direction: DirEgress}].h2.conn = nil
+		a.mu.Unlock()
+		feed(t, a, pid, ssl, DirEgress, grpcHeaders(t, 3))
+	}
+
+	stats := a.Stats()
+	if stats.H2DecoderPanics != 2 || stats.H2FlowsDropped != 2 {
+		t.Errorf("H2DecoderPanics = %d, H2FlowsDropped = %d, want 2 and 2", stats.H2DecoderPanics, stats.H2FlowsDropped)
+	}
+	// One stack per adapter: a repeatable panic across many connections must
+	// not flood the customer's logs; the counter carries the rest.
+	if n := strings.Count(logs.String(), "HTTP/2 decoder panic"); n != 1 {
+		t.Errorf("logged %d decoder panics, want 1:\n%s", n, logs.String())
+	}
+	if !strings.Contains(logs.String(), "goroutine ") {
+		t.Errorf("panic log has no stack:\n%s", logs.String())
 	}
 }
 

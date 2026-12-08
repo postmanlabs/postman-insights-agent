@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -266,6 +267,13 @@ type h2BudgetExceeded struct{ what string }
 
 func (e h2BudgetExceeded) Error() string { return "http2: budget exceeded: " + e.what }
 
+type h2DecoderPanic struct {
+	value any
+	stack []byte
+}
+
+func (e h2DecoderPanic) Error() string { return fmt.Sprintf("http2: decoder panic: %v", e.value) }
+
 func newH2State(conn *tlsConnState) *h2State {
 	return &h2State{
 		hpack:   hpack.NewDecoder(4096, nil),
@@ -433,10 +441,11 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) (out []akine
 	defer s.mu.Unlock()
 
 	// A panic here would take down capture for the whole node; latch it so
-	// the caller drops only this flow.
+	// the caller drops only this flow. Decoder state is untrustworthy after a
+	// panic, so streams completed earlier in this feed call are discarded too.
 	defer func() {
 		if r := recover(); r != nil {
-			s.budgetErr = fmt.Errorf("http2: decoder panic: %v", r)
+			s.budgetErr = h2DecoderPanic{value: r, stack: debug.Stack()}
 			out = nil
 		}
 	}()

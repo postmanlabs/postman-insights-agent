@@ -112,6 +112,23 @@ The node's `ebpf-stats` line counts data frames without addresses (`java_conn_un
 Layer 4 is the witness rate limit of the HTTP path (`trace/rate_limit.go`), which HTTPS capture goes through unchanged; layer 3, a reservoir per route, was planned and is not built.
 The Java agents read the kernel's current payload cap from the control file, so they copy no more than the kernel keeps.
 
+### HTTP/2 decoder limits
+
+The decoder in `ebpf/events/http2.go` applies these limits per flow direction, in addition to the caps above.
+
+| Limit | Value (per flow direction) | When reached |
+|---|---|---|
+| `h2MaxStreamBytes` | 1 MiB (1,048,576 bytes) kept per stream: a plain body, or gRPC messages plus the one being reassembled | The stream is truncated. A plain body keeps its prefix, with no marker; gRPC keeps only complete messages and gets `X-Pi-Grpc-Truncated: true`. |
+| `h2MaxGRPCMsgLen` | 1 MiB minus 5 bytes (1,048,571 bytes) per gRPC message, so the message and its prefix fit in `h2MaxStreamBytes` | The stream is truncated as above; messages already complete are kept. |
+| `h2MaxStreams` | 1,000 concurrently open streams | The least recently active stream is evicted to make room for a new one. |
+| `h2MaxPendingBytes` | 1 MiB of raw bytes buffered while waiting for a complete frame | A larger frame other than HEADERS, CONTINUATION or PUSH_PROMISE is skipped as its bytes arrive; for DATA, its stream is truncated (gRPC is marked as above). HEADERS, CONTINUATION and PUSH_PROMISE are not skipped: if the buffer passes the cap while one is incomplete, the flow is dropped and counted in `h2_dropped_flows` / `ebpf_h2_flow_dropped`. |
+| `h2MaxHeaderBlockBytes` | 64 KiB (65,536 bytes) of HEADERS and CONTINUATION payload in one header block | The flow is dropped and counted in `h2_dropped_flows` / `ebpf_h2_flow_dropped`. |
+| `h2MaxContinuationFrames` | 32 CONTINUATION frames in one header block | More than 32 drops the flow, counted in `h2_dropped_flows` / `ebpf_h2_flow_dropped`. |
+| `h2MaxStreamHeaderBytes` | 256 KiB (262,144 bytes) of decoded headers kept per stream, counted as name length + value length + 32 bytes per field | Extra header fields are still decoded, so HPACK state stays in sync, but are not kept. |
+
+Only the cases that make further decoding unsafe drop the flow: skipping a HEADERS or CONTINUATION frame would desync HPACK's connection-wide dynamic table, and a recovered panic leaves the decoder state untrustworthy.
+A recovered panic also drops the flow and is counted in `h2_dropped_flows` / `ebpf_h2_flow_dropped` and in `h2_decoder_panics` / `ebpf_h2_decoder_panic`; the first one per pod is logged with its stack.
+
 ## 6. Permissions
 
 | Requirement | Why |

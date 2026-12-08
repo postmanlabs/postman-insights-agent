@@ -3,6 +3,7 @@
 package events
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -93,6 +94,10 @@ type Adapter struct {
 	// exceeded or a recovered panic. Also counted in FlowsDropped.
 	H2FlowsDropped uint64
 
+	// H2DecoderPanics counts recovered HTTP/2 decoder panics. Also counted in
+	// FlowsDropped and H2FlowsDropped.
+	H2DecoderPanics uint64
+
 	// H2HPACKDesyncs counts HTTP/2 connections whose HPACK context went
 	// irrecoverably desynced (mid-connection attach) and were therefore
 	// dropped. Counted once per flow. Surfaced in ebpf-stats to quantify how
@@ -122,6 +127,7 @@ type Stats struct {
 	FlowsDropped    uint64
 	H2HPACKDesyncs  uint64
 	H2FlowsDropped  uint64
+	H2DecoderPanics uint64
 	// EventsFed and BytesFed count the OpenSSL data events fed to the adapter
 	// and their captured bytes, JavaEventsFed the Java data events.
 	EventsFed     uint64
@@ -477,7 +483,16 @@ func (a *Adapter) feedH2(key FlowKey, st *flowState, ev *SSLEvent, monoEpoch tim
 		a.resetPeerH2Streams(key, ids, epoch)
 	}
 	a.accountH2Desync(st)
-	if st.h2.BudgetErr() != nil && !st.dropped {
+	if err := st.h2.BudgetErr(); err != nil && !st.dropped {
+		var panicErr h2DecoderPanic
+		if errors.As(err, &panicErr) {
+			a.H2DecoderPanics++
+			// Only the first panic per adapter logs its stack, so a repeatable panic can't flood the customer's logs; the counter carries the rest.
+			if a.H2DecoderPanics == 1 {
+				printer.Stderr.Warningf("ebpf: HTTP/2 decoder panic in pid %d, SSL ctx %#x, direction %d: %v\n%s",
+					key.PID, key.SSLCtx, key.Direction, err, panicErr.stack)
+			}
+		}
 		a.dropFlow(key, st)
 		a.H2FlowsDropped++
 		st.h2 = nil
@@ -718,6 +733,7 @@ func (a *Adapter) Stats() Stats {
 		FlowsDropped:    a.FlowsDropped,
 		H2HPACKDesyncs:  a.H2HPACKDesyncs,
 		H2FlowsDropped:  a.H2FlowsDropped,
+		H2DecoderPanics: a.H2DecoderPanics,
 		EventsFed:       a.eventsFed,
 		BytesFed:        a.bytesFed,
 		JavaEventsFed:   a.javaEventsFed,
