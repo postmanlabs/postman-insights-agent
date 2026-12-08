@@ -21,11 +21,6 @@ type Config struct {
 	// the failure through Loader.JavaError.
 	EnableJava bool
 
-	// EnforceJavaNetnsAllowlist, when true, accepts Java frames only from
-	// network namespaces added with Loader.AllowJavaNetns. When false, frames
-	// from every process are accepted.
-	EnforceJavaNetnsAllowlist bool
-
 	// javaReadHookKprobe, for tests, attaches the tcp_recvmsg and
 	// tcp_sendmsg hooks with kprobes even where fexit and fentry work, as on
 	// kernels without BPF trampolines.
@@ -47,13 +42,6 @@ func Default() Config {
 
 func (c Config) bpfEnforce() uint32 {
 	if c.EnforcePIDAllowlist {
-		return 1
-	}
-	return 0
-}
-
-func (c Config) bpfEnforceJavaNetns() uint32 {
-	if c.EnforceJavaNetnsAllowlist {
 		return 1
 	}
 	return 0

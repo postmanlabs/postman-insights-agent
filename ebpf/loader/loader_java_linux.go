@@ -60,9 +60,6 @@ func loadJavaTLS(cfg Config, shared *libsslObjects) (*javaTLS, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ebpf: load java_tls spec: %w", err)
 	}
-	if err := spec.Variables["enforce_netns_allowlist"].Set(cfg.bpfEnforceJavaNetns()); err != nil {
-		return nil, fmt.Errorf("ebpf: set enforce_netns_allowlist: %w", err)
-	}
 	if err := spec.Variables["max_capture_bytes"].Set(cfg.bpfMaxCapture()); err != nil {
 		return nil, fmt.Errorf("ebpf: set java max_capture_bytes: %w", err)
 	}
@@ -328,8 +325,8 @@ func (l *Loader) JavaEnabled() bool { return l.java != nil }
 func (l *Loader) JavaError() error { return l.javaErr }
 
 // AllowJavaNetns accepts Java frames from processes in the network namespace
-// with inode netnsInode. Only meaningful with
-// Config.EnforceJavaNetnsAllowlist.
+// with inode netnsInode. Frames are accepted only from namespaces explicitly
+// allowed with this method.
 func (l *Loader) AllowJavaNetns(netnsInode uint64) error {
 	if l.java == nil {
 		return errJavaDisabled

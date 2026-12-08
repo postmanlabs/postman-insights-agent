@@ -48,7 +48,7 @@ func BenchmarkJavaReadHook(b *testing.B) {
 				name += "/other-process"
 			}
 			b.Run(name, func(b *testing.B) {
-				l, err := Load(Config{EnableJava: true, EnforceJavaNetnsAllowlist: true, javaReadHookKprobe: kprobe})
+				l, err := Load(Config{EnableJava: true, javaReadHookKprobe: kprobe})
 				if err != nil {
 					b.Fatal(err)
 				}

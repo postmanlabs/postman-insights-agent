@@ -92,10 +92,9 @@ func Start(load LoadArgs) (*Capture, error) {
 	}
 
 	l, err := loader.Load(loader.Config{
-		EnforcePIDAllowlist:       load.EnforcePIDAllowlist,
-		MaxCaptureBytes:           load.MaxCaptureBytes,
-		EnableJava:                load.EnableJava,
-		EnforceJavaNetnsAllowlist: true,
+		EnforcePIDAllowlist: load.EnforcePIDAllowlist,
+		MaxCaptureBytes:     load.MaxCaptureBytes,
+		EnableJava:          load.EnableJava,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("ebpf: load: %w", err)
