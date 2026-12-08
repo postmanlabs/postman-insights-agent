@@ -21,6 +21,7 @@ package ebpf
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/akitasoftware/akita-libs/akinet"
@@ -43,6 +44,16 @@ var ErrUnsupported = errors.New("ebpf: HTTPS capture not supported on this platf
 // NewNodeCollector return when the BPF programs fail to load on a kernel older
 // than 5.10.
 var ErrKernelTooOld = loader.ErrKernelTooOld
+
+// wrapLoadError adds context to a loader.Load error. A kernel-too-old error
+// is returned as it is: its message already says what is wrong, and wrapping
+// it would hide the load error (the verifier output) that %+v prints.
+func wrapLoadError(err error) error {
+	if errors.Is(err, ErrKernelTooOld) {
+		return err
+	}
+	return fmt.Errorf("ebpf: load: %w", err)
+}
 
 // Args bundles configuration for Collect.
 type Args struct {

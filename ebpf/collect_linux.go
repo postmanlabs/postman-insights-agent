@@ -98,7 +98,7 @@ func Start(load LoadArgs) (*Capture, error) {
 		EnforceJavaNetnsAllowlist: true,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("ebpf: load: %w", err)
+		return nil, wrapLoadError(err)
 	}
 	c.l = l
 	logJavaTLSStatus(load.EnableJava, l)
