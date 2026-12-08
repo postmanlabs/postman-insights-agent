@@ -119,12 +119,19 @@ awk -F '|' '{
     for (i = 0; i < n; i++) { split(order[i], f, "|"); print f[1] "|" f[2] "|" lic[order[i]] "|" f[3] "|" f[4] }
 }' "$tmp/go.list" > "$tmp/go.merged" && mv "$tmp/go.merged" "$tmp/go.list"
 
-# Components that are not Go modules; files are space separated.
+# Components that are not Go modules. add_other NAME VERSION LICENCE URL
+# FILE...; the files are joined with the unit separator (US), which no path
+# holds, so a path with spaces stays one file.
+US=$'\x1f'
 : > "$tmp/other.list"
 add_other() {
-    local f
-    for f in $5; do [[ -f "$f" ]] || fail "$1: missing $f"; done
-    printf '%s|%s|%s|%s|%s\n' "$@" >> "$tmp/other.list"
+    local name=$1 version=$2 licence=$3 url=$4 f files=""
+    shift 4
+    for f in "$@"; do
+        [[ -f "$f" ]] || fail "$name: missing $f"
+        files+="${files:+$US}$f"
+    done
+    printf '%s|%s|%s|%s|%s\n' "$name" "$version" "$licence" "$url" "$files" >> "$tmp/other.list"
 }
 
 # Some Go packagings (Homebrew) keep the licence next to GOROOT, not in it.
@@ -157,7 +164,7 @@ if [[ -n "$jar" ]]; then
     bb_version=$(sed -n 's/.*"net\.bytebuddy:byte-buddy:\([^"]*\)".*/\1/p' "$repo/java-agent/build.gradle.kts")
     [[ -f "$bb/LICENSE" && -n "$bb_version" ]] || fail "$jar has no Byte Buddy licence, or its version is not in java-agent/build.gradle.kts"
     add_other "Byte Buddy (in the Java agent jar)" "$bb_version" Apache-2.0 \
-        "https://github.com/raphw/byte-buddy" "$bb/LICENSE $bb/NOTICE"
+        "https://github.com/raphw/byte-buddy" "$bb/LICENSE" "$bb/NOTICE"
     asm=$(find "$bb" -type f -iname '*asm*' | head -n 1)
     [[ -n "$asm" ]] || fail "$jar has no ASM licence under META-INF/licenses/byte-buddy/"
     add_other "ASM (bundled by Byte Buddy)" "" BSD-3-Clause "https://asm.ow2.io" "$asm"
@@ -216,8 +223,8 @@ EOF
         done
     # The others: their files, in order.
     while IFS='|' read -r name version licence url files; do
-        # shellcheck disable=SC2086 # files is a space-separated list
-        entry "$name" "$version" "$licence" "$url" $files
+        IFS=$US read -r -a paths <<< "$files"
+        entry "$name" "$version" "$licence" "$url" "${paths[@]}"
     done < "$tmp/other.list"
 } > "$out/THIRD_PARTY_NOTICES"
 
