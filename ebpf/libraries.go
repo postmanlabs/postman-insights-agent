@@ -158,8 +158,8 @@ func PodNetnsSkipReason(podNetns, hostNetns uint64) string {
 // other hostNetwork pods, and an unknown one identifies nothing, so then it
 // captures nothing, as a DaemonSet does for such pods (PodNetnsSkipReason);
 // nor does it when it cannot tell whether the pod is on the node's network
-// (PodHostNetwork). This holds with --https-target-namespaces too. An agent
-// on a host, outside Kubernetes, captures the host's processes.
+// (PodHostNetwork). An agent on a host, outside Kubernetes, captures the
+// host's processes.
 func StandaloneScope(inKubernetes bool, ownNetns uint64, hostNetwork HostNetwork) (netns uint64, skipReason string) {
 	switch {
 	case !inKubernetes:
