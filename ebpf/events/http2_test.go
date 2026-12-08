@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/akitasoftware/akita-libs/akinet"
 	"github.com/google/uuid"
@@ -409,6 +410,43 @@ func retainedHeaderBytes(h http.Header) int {
 	return n
 }
 
+// streamRetainedBytes measures what a stream holds without trusting the
+// decoder's own accounting, so a budget can't pass by undercounting.
+func streamRetainedBytes(st *h2Stream) int {
+	n := len(st.body) + st.headerBytes
+	for _, m := range st.grpcMessages {
+		n += len(m) + int(unsafe.Sizeof(m))
+	}
+	return n
+}
+
+func flowRetainedBytes(s *h2State) int {
+	n := 0
+	for _, st := range s.streams {
+		n += streamRetainedBytes(st)
+	}
+	return n
+}
+
+// Each stream holds just under h2MaxStreamBytes: 60 messages of 16000 bytes.
+const flowTestMsgs, flowTestMsgSize = 60, 16000
+
+// feedGRPCMessages sends one flowTestMsgSize message per DATA frame; the last
+// frame carries END_STREAM when end is set.
+func feedGRPCMessages(s *h2State, id uint32, count int, end bool) (out []akinet.ParsedNetworkTraffic) {
+	msg := make([]byte, 5+flowTestMsgSize)
+	binary.BigEndian.PutUint32(msg[1:5], flowTestMsgSize)
+	for i := 0; i < count; i++ {
+		out = append(out, s.feed(buildDataFrame(id, end && i == count-1, msg), time.Now(), "iface-1")...)
+	}
+	return out
+}
+
+func fillGRPCStream(t *testing.T, s *h2State, id uint32) {
+	s.feed(grpcHeaders(t, id), time.Now(), "iface-1")
+	feedGRPCMessages(s, id, flowTestMsgs, false)
+}
+
 func assertHeaderCap(t *testing.T, s *h2State, out []akinet.ParsedNetworkTraffic, n int) []akinet.HTTPRequest {
 	t.Helper()
 	if err := s.BudgetErr(); err != nil {
@@ -458,7 +496,7 @@ func TestH2_GRPCLengthOverLimit_TruncatesStream(t *testing.T) {
 	}
 }
 
-func TestH2_EmptyGRPCMessageFlood_TruncatesStream(t *testing.T) {
+func TestH2_EmptyGRPCMessageFlood_TruncatesWithinStreamBudget(t *testing.T) {
 	s := newTestH2State()
 	s.feed(grpcHeaders(t, 1), time.Now(), "iface-1")
 	empties := make([]byte, 5*10000)
@@ -474,8 +512,10 @@ func TestH2_EmptyGRPCMessageFlood_TruncatesStream(t *testing.T) {
 	if !st.truncated {
 		t.Fatalf("expected stream truncation after %d empty messages", 30*10000)
 	}
-	if n, max := len(st.grpcMessages), h2MaxStreamBytes/5; n > max {
-		t.Errorf("retained %d messages, want <= %d", n, max)
+	// Each empty message still costs a slice header, so counting only its
+	// 5-byte prefix would let one stream hold several times h2MaxStreamBytes.
+	if n := streamRetainedBytes(st); n > h2MaxStreamBytes {
+		t.Errorf("stream retains %d bytes for %d empty messages, want <= %d", n, len(st.grpcMessages), h2MaxStreamBytes)
 	}
 }
 
@@ -487,7 +527,7 @@ func TestH2_GRPCDataFrameOverflow(t *testing.T) {
 	}{
 		{
 			name:     "second_message_in_final_frame_keeps_complete_first_message",
-			messages: []int{h2MaxStreamBytes - 10, 1},
+			messages: []int{h2MaxGRPCMsgLen - 10, 10},
 		},
 		{
 			name:     "trailing_byte_in_final_frame_keeps_largest_complete_message",
@@ -1131,6 +1171,121 @@ func TestH2ResetStreams_OldEpoch_KeepsNewConnectionStream(t *testing.T) {
 
 	if _, ok := s.streams[1]; !ok {
 		t.Error("old connection reset deleted the new connection's stream")
+	}
+}
+
+func TestH2_StreamsOverFlowBudget_EvictsLeastRecentlyActive(t *testing.T) {
+	s := newTestH2State()
+	streams := h2MaxFlowBytes/(flowTestMsgs*flowTestMsgSize) + 8
+	for i := 0; i < streams; i++ {
+		fillGRPCStream(t, s, uint32(2*i+1))
+	}
+
+	if err := s.BudgetErr(); err != nil {
+		t.Fatalf("BudgetErr = %v, want nil: the flow budget evicts streams, it never drops the flow", err)
+	}
+	if n := flowRetainedBytes(s); n > h2MaxFlowBytes {
+		t.Errorf("flow retains %d bytes across %d streams, want <= %d", n, len(s.streams), h2MaxFlowBytes)
+	}
+	if _, ok := s.streams[1]; ok {
+		t.Error("stream 1, the least recently active, survived past the flow budget")
+	}
+	if st := s.streams[uint32(2*streams-1)]; st == nil || len(st.grpcMessages) != flowTestMsgs {
+		t.Errorf("newest stream evicted or truncated, want it kept with %d messages", flowTestMsgs)
+	}
+}
+
+func TestH2_ActiveStreamOverFlowBudget_KeepsActiveStream(t *testing.T) {
+	s := newTestH2State()
+	s.feed(grpcHeaders(t, 1), time.Now(), "iface-1")
+	streams := h2MaxFlowBytes/(flowTestMsgs*flowTestMsgSize) + 8
+	for i := 0; i < streams; i++ {
+		fillGRPCStream(t, s, uint32(2*i+3))
+		feedGRPCMessages(s, 1, 1, false)
+	}
+	out := feedGRPCMessages(s, 1, 1, true)
+
+	if err := s.BudgetErr(); err != nil {
+		t.Fatalf("BudgetErr = %v, want nil", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("emitted %d PNTs, want active stream 1's request", len(out))
+	}
+	req, ok := out[0].Content.(akinet.HTTPRequest)
+	if !ok {
+		t.Fatalf("emitted %T, want HTTPRequest", out[0].Content)
+	}
+	if got, want := req.Header.Get("X-Pi-Grpc-Messages"), fmt.Sprint(streams+1); got != want || req.Seq != 1 {
+		t.Errorf("stream %d emitted %s messages, want stream 1 with %s", req.Seq, got, want)
+	}
+	if got := req.Header.Get("X-Pi-Grpc-Truncated"); got != "" {
+		t.Errorf("X-Pi-Grpc-Truncated = %q, want unset", got)
+	}
+}
+
+// A stream that leaves the decoder must give its bytes back to the flow
+// budget, or a long-lived connection would start evicting live streams once
+// it had carried h2MaxFlowBytes in total.
+func TestH2_ReleasedStreams_FreeFlowBudget(t *testing.T) {
+	tests := []struct {
+		name    string
+		release func(s *h2State, id uint32)
+	}{
+		{"end_stream_frees_budget", func(s *h2State, id uint32) {
+			feedGRPCMessages(s, id, 1, true)
+		}},
+		{"rst_stream_frees_budget", func(s *h2State, id uint32) {
+			s.feed(rawFrame(h2FrameRstStream, 0, id, []byte{0, 0, 0, 8}), time.Now(), "iface-1")
+		}},
+		{"peer_reset_frees_budget", func(s *h2State, id uint32) {
+			s.resetStreams([]uint32{id}, s.epoch)
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestH2State()
+			batch := h2MaxFlowBytes/(flowTestMsgs*flowTestMsgSize) - 1
+			for i := 0; i < batch; i++ {
+				id := uint32(2*i + 1)
+				fillGRPCStream(t, s, id)
+				tc.release(s, id)
+			}
+			for i := batch; i < 2*batch; i++ {
+				fillGRPCStream(t, s, uint32(2*i+1))
+			}
+
+			if len(s.streams) != batch {
+				t.Errorf("open streams = %d, want the %d of the second batch: released bytes were not returned", len(s.streams), batch)
+			}
+			for i := batch; i < 2*batch; i++ {
+				if st := s.streams[uint32(2*i+1)]; st == nil || len(st.grpcMessages) != flowTestMsgs {
+					t.Errorf("stream %d evicted or truncated with the flow under budget", 2*i+1)
+				}
+			}
+		})
+	}
+}
+
+func TestH2_HeaderFloodAcrossStreams_StaysWithinFlowBudget(t *testing.T) {
+	s := newTestH2State()
+	value := strings.Repeat("v", 50_000)
+	streams := h2MaxFlowBytes/h2MaxStreamHeaderBytes + 8
+	for i := 0; i < streams; i++ {
+		id := uint32(2*i + 1)
+		s.feed(grpcHeaders(t, id), time.Now(), "iface-1")
+		for j := 0; j < 6; j++ {
+			s.feed(buildHeadersFrame(t, id, false, []hpack.HeaderField{
+				{Name: fmt.Sprintf("x-flood-%d", j), Value: value, Sensitive: true},
+			}), time.Now(), "iface-1")
+		}
+	}
+
+	if err := s.BudgetErr(); err != nil {
+		t.Fatalf("BudgetErr = %v, want nil", err)
+	}
+	if n := flowRetainedBytes(s); n > h2MaxFlowBytes {
+		t.Errorf("flow retains %d bytes of headers across %d streams, want <= %d", n, len(s.streams), h2MaxFlowBytes)
 	}
 }
 

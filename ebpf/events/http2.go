@@ -244,6 +244,11 @@ const h2MaxHeaderBlockBytes = 64 * 1024
 // block.
 const h2MaxStreamHeaderBytes = 256 * 1024
 
+// h2MaxFlowBytes bounds what all streams of one flow direction keep together:
+// bodies, gRPC messages with their slice headers, and decoded headers. Past it
+// the least recently active streams are evicted; the flow is never dropped.
+const h2MaxFlowBytes = 16 * 1024 * 1024
+
 // h2MaxContinuationFrames bounds the number of CONTINUATION frames in one
 // header block. A flood of tiny frames burns CPU even when each is small;
 // legitimate blocks are 1-2 frames.
