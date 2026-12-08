@@ -3,13 +3,16 @@
 package events
 
 import (
+	"bytes"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/akitasoftware/akita-libs/akinet"
 	akihttp "github.com/akitasoftware/akita-libs/akinet/http"
 	"github.com/akitasoftware/akita-libs/buffer_pool"
+	"github.com/postmanlabs/postman-insights-agent/printer"
 	"golang.org/x/net/http2/hpack"
 )
 
@@ -544,6 +547,275 @@ func TestAdapter_FedCounters(t *testing.T) {
 	s := a.Stats()
 	if s.EventsFed != 2 || s.BytesFed != uint64(len(req)+len("not http")) || s.JavaEventsFed != 1 {
 		t.Errorf("fed events=%d bytes=%d java=%d, want 2, %d, 1", s.EventsFed, s.BytesFed, s.JavaEventsFed, len(req)+len("not http"))
+	}
+}
+
+// h2StreamState returns the decoder's epoch and whether the stream is still
+// tracked, under the adapter and decoder locks.
+func h2StreamState(t *testing.T, a *Adapter, key FlowKey, streamID uint32) (uint64, bool) {
+	t.Helper()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	f := a.flows[key]
+	if f == nil || f.h2 == nil {
+		t.Fatal("ingress HTTP/2 decoder missing")
+	}
+	f.h2.mu.Lock()
+	defer f.h2.mu.Unlock()
+	_, ok := f.h2.streams[streamID]
+	return f.h2.epoch, ok
+}
+
+func TestAdapter_H2RSTStream_EvictsStreamFromBothDirections(t *testing.T) {
+	a, _ := newTestAdapter(t)
+	const pid uint32 = 600
+	const ssl uint64 = 0xBAD
+	settings := rawFrame(h2FrameSettings, 0, 0, nil)
+
+	request := append([]byte(H2Preface), settings...)
+	request = append(request, grpcHeaders(t, 1)...)
+	feed(t, a, pid, ssl, DirEgress, request)
+	response := append(settings, buildHeadersFrame(t, 1, false, []hpack.HeaderField{
+		{Name: ":status", Value: "200"},
+		{Name: "content-type", Value: "application/grpc"},
+	})...)
+	feed(t, a, pid, ssl, DirIngress, response)
+
+	key := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirIngress}
+	if _, ok := h2StreamState(t, a, key, 1); !ok {
+		t.Fatal("ingress stream 1 absent before RST_STREAM, want present")
+	}
+
+	reset := rawFrame(h2FrameRstStream, 0, 1, []byte{0, 0, 0, 8})
+	feed(t, a, pid, ssl, DirEgress, reset)
+
+	if _, ok := h2StreamState(t, a, key, 1); ok {
+		t.Error("ingress stream 1 present after egress RST_STREAM, want evicted")
+	}
+}
+
+// A reset seen on a reused SSL* after the new connection's client preface
+// belongs to the new epoch; the other direction still decodes the previous
+// connection and must keep its same-numbered stream.
+func TestAdapter_H2RSTStream_DifferentConnectionEpochs_KeepsPeerStream(t *testing.T) {
+	a, _ := newTestAdapter(t)
+	const pid uint32 = 600
+	const ssl uint64 = 0xBAD
+	settings := rawFrame(h2FrameSettings, 0, 0, nil)
+	response := buildHeadersFrame(t, 1, false, []hpack.HeaderField{
+		{Name: ":status", Value: "200"},
+	})
+
+	request := append([]byte(H2Preface), settings...)
+	request = append(request, grpcHeaders(t, 1)...)
+	feed(t, a, pid, ssl, DirEgress, request)
+	feed(t, a, pid, ssl, DirIngress, append(settings, response...))
+
+	// New connection on the same SSL*: the preface bumps the shared epoch and
+	// only the client-write direction has rolled to it so far.
+	feed(t, a, pid, ssl, DirEgress, append([]byte(H2Preface), settings...))
+	feed(t, a, pid, ssl, DirEgress, rawFrame(h2FrameRstStream, 0, 1, []byte{0, 0, 0, 8}))
+
+	key := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirIngress}
+	epoch, ok := h2StreamState(t, a, key, 1)
+	if epoch != 0 {
+		t.Errorf("ingress epoch=%d, want 0 (previous connection)", epoch)
+	}
+	if !ok {
+		t.Error("ingress stream 1 evicted by a later connection's RST_STREAM, want kept")
+	}
+}
+
+func TestAdapter_H2ContinuationFlood_DropsOnlyOffendingFlow(t *testing.T) {
+	a, out := newTestAdapter(t)
+	const pid uint32 = 600
+	const ssl uint64 = 0xBAD
+	key := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirEgress}
+
+	flood := append([]byte(H2Preface), rawFrame(h2FrameHeaders, 0, 1, []byte{0x82})...)
+	for i := 0; i <= h2MaxContinuationFrames; i++ {
+		flood = append(flood, rawFrame(h2FrameContinuation, 0, 1, []byte{0x84})...)
+	}
+	feed(t, a, pid, ssl, DirEgress, flood)
+
+	stats := a.Stats()
+	if stats.FlowsDropped != 1 || stats.H2FlowsDropped != 1 {
+		t.Fatalf("FlowsDropped = %d, H2FlowsDropped = %d, want 1 and 1", stats.FlowsDropped, stats.H2FlowsDropped)
+	}
+	if stats.H2DecoderPanics != 0 {
+		t.Errorf("H2DecoderPanics = %d after a budget drop, want 0", stats.H2DecoderPanics)
+	}
+	a.mu.Lock()
+	flow := a.flows[key]
+	dropped, h2 := flow.dropped, flow.h2
+	a.mu.Unlock()
+	if !dropped || h2 != nil {
+		t.Errorf("flow dropped = %v, h2 = %p, want true and nil", dropped, h2)
+	}
+
+	feed(t, a, pid, ssl, DirEgress, buildHeadersFrame(t, 3, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/dropped"},
+	}))
+	stats = a.Stats()
+	if stats.FlowsDropped != 1 || stats.H2FlowsDropped != 1 {
+		t.Errorf("after more bytes FlowsDropped = %d, H2FlowsDropped = %d, want 1 and 1", stats.FlowsDropped, stats.H2FlowsDropped)
+	}
+	select {
+	case pnt := <-out:
+		t.Fatalf("dropped flow emitted %T, want no output", pnt.Content)
+	default:
+	}
+
+	request := append([]byte(H2Preface), buildHeadersFrame(t, 1, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/ok"},
+	})...)
+	feed(t, a, pid, ssl+1, DirEgress, request)
+	select {
+	case pnt := <-out:
+		req, ok := pnt.Content.(akinet.HTTPRequest)
+		if !ok {
+			t.Fatalf("other flow emitted %T, want HTTPRequest", pnt.Content)
+		}
+		if req.URL.Path != "/ok" {
+			t.Errorf("other flow path = %q, want %q", req.URL.Path, "/ok")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("other flow emitted nothing, want HTTPRequest")
+	}
+}
+
+func TestAdapter_H2PrefaceInsideSkippedData_KeepsSharedEpochAndPeerResponse(t *testing.T) {
+	a, out := newTestAdapter(t)
+	const pid uint32 = 600
+	const ssl uint64 = 0xBAD
+	egress := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirEgress}
+	ingress := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirIngress}
+
+	request := append([]byte(H2Preface), grpcHeaders(t, 1)...)
+	feed(t, a, pid, ssl, DirEgress, request)
+	response := buildHeadersFrame(t, 1, false, []hpack.HeaderField{
+		{Name: ":status", Value: "200"},
+	})
+	feed(t, a, pid, ssl, DirIngress, response)
+	feed(t, a, pid, ssl, DirEgress, skippedDataPrefaceAttack(t, 0))
+
+	if epoch, ok := h2StreamState(t, a, ingress, 1); epoch != 0 || !ok {
+		t.Fatalf("ingress epoch = %d, stream present = %v, want 0 and true", epoch, ok)
+	}
+	feed(t, a, pid, ssl, DirEgress, buildDataFrame(1, true, nil))
+	feed(t, a, pid, ssl, DirIngress, buildDataFrame(1, true, []byte("response")))
+
+	var reqs []akinet.HTTPRequest
+	var resps []akinet.HTTPResponse
+	for len(out) > 0 {
+		switch msg := (<-out).Content.(type) {
+		case akinet.HTTPRequest:
+			reqs = append(reqs, msg)
+		case akinet.HTTPResponse:
+			resps = append(resps, msg)
+		default:
+			t.Fatalf("emitted %T, want HTTP request or response", msg)
+		}
+	}
+	if len(reqs) != 1 || reqs[0].URL.Path != "/svc/M" || reqs[0].Seq != 1 {
+		t.Errorf("requests = %+v, want only real /svc/M on stream 1", reqs)
+	}
+	if len(resps) != 1 || resps[0].StatusCode != 200 || resps[0].Body.String() != "response" {
+		t.Fatalf("responses = %+v, want real 200 response with intact body", resps)
+	}
+	if len(reqs) == 1 && len(resps) == 1 && reqs[0].StreamID != resps[0].StreamID {
+		t.Errorf("request StreamID = %s, response = %s, want matching connection", reqs[0].StreamID, resps[0].StreamID)
+	}
+	if epoch, ok := h2StreamState(t, a, egress, 1); epoch != 0 || ok {
+		t.Errorf("egress epoch = %d, completed stream present = %v, want 0 and false", epoch, ok)
+	}
+	if stats := a.Stats(); stats.FlowsDropped != 0 || stats.H2FlowsDropped != 0 {
+		t.Errorf("FlowsDropped = %d, H2FlowsDropped = %d, want 0 and 0", stats.FlowsDropped, stats.H2FlowsDropped)
+	}
+}
+
+func TestAdapter_H2RecoveredPanic_DropsOnlyThatFlow(t *testing.T) {
+	a, out := newTestAdapter(t)
+	const pid uint32 = 600
+	const badSSL uint64 = 0xBAD
+	const goodSSL uint64 = 0x600D
+	badKey := FlowKey{PID: pid, SSLCtx: badSSL, Direction: DirEgress}
+
+	feed(t, a, pid, badSSL, DirEgress, append([]byte(H2Preface), grpcHeaders(t, 1)...))
+	a.mu.Lock()
+	a.flows[badKey].h2.conn = nil
+	a.mu.Unlock()
+	before := a.Stats()
+
+	feed(t, a, pid, badSSL, DirEgress, grpcHeaders(t, 3))
+
+	stats := a.Stats()
+	if stats.FlowsDropped != before.FlowsDropped+1 || stats.H2FlowsDropped != before.H2FlowsDropped+1 {
+		t.Fatalf("drop counters = (%d, %d), before = (%d, %d), want each +1",
+			stats.FlowsDropped, stats.H2FlowsDropped, before.FlowsDropped, before.H2FlowsDropped)
+	}
+	a.mu.Lock()
+	flow := a.flows[badKey]
+	dropped, h2 := flow.dropped, flow.h2
+	a.mu.Unlock()
+	if !dropped || h2 != nil {
+		t.Errorf("panicking flow dropped = %v, h2 = %p, want true and nil", dropped, h2)
+	}
+
+	request := append([]byte(H2Preface), buildHeadersFrame(t, 1, true, []hpack.HeaderField{
+		{Name: ":method", Value: "GET"},
+		{Name: ":path", Value: "/unaffected"},
+		{Name: ":scheme", Value: "https"},
+		{Name: ":authority", Value: "example.com"},
+	})...)
+	feed(t, a, pid, goodSSL, DirEgress, request)
+
+	select {
+	case pnt := <-out:
+		req, ok := pnt.Content.(akinet.HTTPRequest)
+		if !ok {
+			t.Fatalf("other flow emitted %T, want HTTPRequest", pnt.Content)
+		}
+		if req.URL.Path != "/unaffected" || req.Method != "GET" {
+			t.Errorf("other flow request = %s %s, want GET /unaffected", req.Method, req.URL.Path)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("other flow emitted nothing after the first flow's panic")
+	}
+	if stats := a.Stats(); stats.FlowsDropped != before.FlowsDropped+1 || stats.H2FlowsDropped != before.H2FlowsDropped+1 {
+		t.Errorf("healthy flow changed drop counters to (%d, %d)", stats.FlowsDropped, stats.H2FlowsDropped)
+	}
+}
+
+func TestAdapter_H2RecoveredPanics_CountsEachAndLogsStackOnce(t *testing.T) {
+	var logs bytes.Buffer
+	prev := printer.Stderr
+	printer.Stderr = printer.NewP(&logs)
+	t.Cleanup(func() { printer.Stderr = prev })
+
+	a, _ := newTestAdapter(t)
+	const pid uint32 = 600
+	for _, ssl := range []uint64{0xBAD, 0xBAD2} {
+		feed(t, a, pid, ssl, DirEgress, append([]byte(H2Preface), grpcHeaders(t, 1)...))
+		a.mu.Lock()
+		a.flows[FlowKey{PID: pid, SSLCtx: ssl, Direction: DirEgress}].h2.conn = nil
+		a.mu.Unlock()
+		feed(t, a, pid, ssl, DirEgress, grpcHeaders(t, 3))
+	}
+
+	stats := a.Stats()
+	if stats.H2DecoderPanics != 2 || stats.H2FlowsDropped != 2 {
+		t.Errorf("H2DecoderPanics = %d, H2FlowsDropped = %d, want 2 and 2", stats.H2DecoderPanics, stats.H2FlowsDropped)
+	}
+	// One stack per adapter: a repeatable panic across many connections must
+	// not flood the customer's logs; the counter carries the rest.
+	if n := strings.Count(logs.String(), "HTTP/2 decoder panic"); n != 1 {
+		t.Errorf("logged %d decoder panics, want 1:\n%s", n, logs.String())
+	}
+	if !strings.Contains(logs.String(), "goroutine ") {
+		t.Errorf("panic log has no stack:\n%s", logs.String())
 	}
 }
 

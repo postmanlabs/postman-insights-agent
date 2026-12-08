@@ -37,6 +37,7 @@ func TestHTTPSTelemetryWorkerReportsFinalDeltaOnCancel(t *testing.T) {
 	adapter.FlowsDropped = 7
 	adapter.H2HPACKDesyncs = 3
 	adapter.H2FlowsDropped = 2
+	adapter.H2DecoderPanics = 1
 	adapter.H2BadPaths = 4
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -54,6 +55,8 @@ func TestHTTPSTelemetryWorkerReportsFinalDeltaOnCancel(t *testing.T) {
 		"final HPACK-desync delta was not reported on cancellation")
 	assert.Equal(t, uint64(2), reported["ebpf_h2_flow_dropped"],
 		"final H2 flow-drop delta was not reported on cancellation")
+	assert.Equal(t, uint64(1), reported["ebpf_h2_decoder_panic"],
+		"final H2 decoder-panic delta was not reported on cancellation")
 	assert.Equal(t, uint64(4), reported["ebpf_h2_bad_path"],
 		"final H2 bad-path delta was not reported on cancellation")
 }
@@ -135,7 +138,7 @@ func TestHTTPSCaptureStatsScopes(t *testing.T) {
 		}
 		return out
 	}
-	assert.Equal(t, []string{"probes", "flows_active", "events", "bytes", "msgs", "dropped_flows", "h2_hpack_desyncs", "h2_dropped_flows", "h2_bad_paths",
+	assert.Equal(t, []string{"probes", "flows_active", "events", "bytes", "msgs", "dropped_flows", "h2_hpack_desyncs", "h2_dropped_flows", "h2_decoder_panics", "h2_bad_paths",
 		"java_events", "java_agents_alive", "java_agents_capturing"}, keys(s.format(scopePod)))
 	assert.Equal(t, []string{"probes", "events", "bytes", "dropped_ringbuf", "read_failures", "cap_bytes", "cpu",
 		"java_frames", "java_events", "java_dropped_ringbuf", "java_netns_rejected", "java_malformed",

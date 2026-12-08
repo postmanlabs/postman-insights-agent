@@ -3,6 +3,7 @@
 package events
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -93,6 +94,10 @@ type Adapter struct {
 	// exceeded or a recovered panic. Also counted in FlowsDropped.
 	H2FlowsDropped uint64
 
+	// H2DecoderPanics counts recovered HTTP/2 decoder panics. Also counted in
+	// FlowsDropped and H2FlowsDropped.
+	H2DecoderPanics uint64
+
 	// H2HPACKDesyncs counts HTTP/2 connections whose HPACK context went
 	// irrecoverably desynced (mid-connection attach) and were therefore
 	// dropped. Counted once per flow. Surfaced in ebpf-stats to quantify how
@@ -126,6 +131,7 @@ type Stats struct {
 	FlowsDropped    uint64
 	H2HPACKDesyncs  uint64
 	H2FlowsDropped  uint64
+	H2DecoderPanics uint64
 	H2BadPaths      uint64
 	// EventsFed and BytesFed count the OpenSSL data events fed to the adapter
 	// and their captured bytes, JavaEventsFed the Java data events.
@@ -478,13 +484,40 @@ func (a *Adapter) feedH2(key FlowKey, st *flowState, ev *SSLEvent, monoEpoch tim
 	for _, pnt := range st.h2.feed(ev.Bytes(), ev.Time(monoEpoch), st.ifaceTag) {
 		a.emitH2PNT(key, st, pnt)
 	}
+	if ids, epoch := st.h2.takeResets(); len(ids) > 0 {
+		a.resetPeerH2Streams(key, ids, epoch)
+	}
 	a.accountH2Desync(st)
 	a.H2BadPaths += st.h2.takeBadPaths()
-	if st.h2.BudgetErr() != nil && !st.dropped {
+	if err := st.h2.BudgetErr(); err != nil && !st.dropped {
+		var panicErr h2DecoderPanic
+		if errors.As(err, &panicErr) {
+			a.H2DecoderPanics++
+			// Only the first panic per adapter logs its stack, so a repeatable panic can't flood the customer's logs; the counter carries the rest.
+			if a.H2DecoderPanics == 1 {
+				printer.Stderr.Warningf("ebpf: HTTP/2 decoder panic in pid %d, SSL ctx %#x, direction %d: %v\n%s",
+					key.PID, key.SSLCtx, key.Direction, err, panicErr.stack)
+			}
+		}
 		a.dropFlow(key, st)
 		a.H2FlowsDropped++
 		st.h2 = nil
 	}
+}
+
+// resetPeerH2Streams propagates RST_STREAM to the opposite direction's
+// decoder: a reset ends the stream for both peers, so without this the peer's
+// entry would linger until evicted. Caller holds a.mu.
+func (a *Adapter) resetPeerH2Streams(key FlowKey, ids []uint32, epoch uint64) {
+	dir := DirIngress
+	if key.Direction == DirIngress {
+		dir = DirEgress
+	}
+	peer := a.flows[FlowKey{PID: key.PID, SSLCtx: key.SSLCtx, Direction: dir}]
+	if peer == nil || peer.dropped || peer.h2 == nil {
+		return
+	}
+	peer.h2.resetStreams(ids, epoch)
 }
 
 // accountH2Desync increments the H2HPACKDesyncs telemetry counter the first
@@ -706,6 +739,7 @@ func (a *Adapter) Stats() Stats {
 		FlowsDropped:    a.FlowsDropped,
 		H2HPACKDesyncs:  a.H2HPACKDesyncs,
 		H2FlowsDropped:  a.H2FlowsDropped,
+		H2DecoderPanics: a.H2DecoderPanics,
 		H2BadPaths:      a.H2BadPaths,
 		EventsFed:       a.eventsFed,
 		BytesFed:        a.bytesFed,
