@@ -125,10 +125,10 @@ func startProfiling(cmd *cobra.Command, args []string) {
 func stopProfiling(cmd *cobra.Command, args []string) {
 	if heapProfile != "" {
 		f, err := os.Create(heapProfile)
-		defer f.Close()
 		if err != nil {
 			printer.Stderr.Errorf("Can't open heap profile: %v\n", err)
 		} else {
+			defer f.Close()
 			runtime.GC()
 			err = pprof.WriteHeapProfile(f)
 			if err != nil {
