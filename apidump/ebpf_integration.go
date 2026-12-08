@@ -459,20 +459,10 @@ func (h *httpsCapture) start(
 		ebpfArgs.ProcRoot = "/host/proc"
 	}
 
-	// eBPF uprobes are NOT network-namespace confined (unlike libpcap), so
-	// explicit filtering is required. Two mechanisms, priority order:
-	//
-	//  1. ContainerNetnsInode (pod-level, preferred in DaemonSet path)
-	//     Filters by /proc/<pid>/ns/net inode — exactly the processes inside
-	//     one container's network namespace. Eliminates N× duplicate captures
-	//     for scaled (multi-replica) pods.
-	//
-	//  2. TargetNamespaces (namespace-level, standalone apidump / fallback)
-	//     Restricts discovery to named Kubernetes namespaces via
-	//     KubeNamespaceResolver. May cause duplicate captures when a namespace
-	//     has multiple replicas. Used when ContainerNetnsInode is unavailable.
-	switch {
-	case args.HTTPS.ContainerNetnsInode != 0:
+	// Unlike libpcap, uprobes are not network-namespace confined. A non-zero
+	// inode restricts discovery to that container's processes, preventing
+	// duplicate captures for multi-replica pods.
+	if args.HTTPS.ContainerNetnsInode != 0 {
 		printer.Stderr.Infof(
 			"ebpf: pod-level netns filtering enabled (inode=%d)\n",
 			args.HTTPS.ContainerNetnsInode)
@@ -483,49 +473,6 @@ func (h *httpsCapture) start(
 			// The pod's JVMs get the Java agent's control file.
 			JVMs: true,
 		})
-
-	case len(args.HTTPS.TargetNamespaces) > 0:
-		procRoot := "/proc"
-		if _, err := os.Stat("/host/proc/self"); err == nil {
-			procRoot = "/host/proc"
-		}
-		// agentProcRoot is always /proc — that's the agent's own PID-namespace
-		// view, where CRI-returned container init PIDs live.
-		// procRoot is /host/proc on a DaemonSet (root-ns PIDs that BPF emits).
-		resolver, err := discovery.NewKubeNamespaceResolver(procRoot, "/proc")
-		if err != nil {
-			printer.Stderr.Warningf(
-				"ebpf: --https-target-namespaces set but kube client init failed (%v); "+
-					"falling back to no namespace filtering.\n", err)
-		} else {
-			allowed := make(map[string]struct{}, len(args.HTTPS.TargetNamespaces))
-			for _, ns := range args.HTTPS.TargetNamespaces {
-				allowed[ns] = struct{}{}
-			}
-			printer.Stderr.Infof(
-				"ebpf: namespace-level filtering enabled — allowed namespaces: %v\n",
-				args.HTTPS.TargetNamespaces)
-
-			// Drive a 30s refresh in the background so new pods become
-			// visible without restarting the agent.
-			stop := make(chan struct{})
-			go func() {
-				<-captureCtx.Done()
-				close(stop)
-				resolver.Close()
-			}()
-			go resolver.RunRefresh(stop, 30*time.Second)
-
-			ebpfArgs.Discovery = discovery.WatchWith(captureCtx, discovery.WatchOpts{
-				Interval:          2 * time.Second,
-				NamespaceResolver: resolver,
-				AllowedNamespaces: allowed,
-				// JVMs get control files where Java capture is allowed: in
-				// standalone apidump, its own netns (Capture.Run filters);
-				// on the DaemonSet fallback, never (no pod netns).
-				JVMs: true,
-			})
-		}
 	}
 
 	// HookLoader captures the subsystem handles after Collect has wired them

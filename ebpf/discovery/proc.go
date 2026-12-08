@@ -4,10 +4,6 @@
 // The discovery loop polls /proc, tracks process liveness, and emits Target
 // events for both newly-seen and exited processes so the uprobes Manager can
 // attach and detach cleanly.
-//
-// Namespace filtering is applied via the optional KubeNamespaceResolver. When
-// that resolver is nil (e.g. when running outside a kube cluster), namespace
-// filtering is a no-op and all libssl-loaded PIDs are emitted.
 
 package discovery
 
@@ -43,42 +39,18 @@ type Target struct {
 	Removed bool // true → process has exited; uprobes should be detached
 }
 
-// NamespaceResolver returns the Kubernetes namespace for a PID, or "" if the
-// PID isn't a kube pod (or kube integration is disabled). When set on
-// Watch, the discovery loop filters PIDs to those whose namespace is in the
-// AllowedNamespaces set.
-type NamespaceResolver interface {
-	Namespace(pid uint32) string
-}
-
 // WatchOpts customises the discovery loop.
 type WatchOpts struct {
 	// Interval between /proc scans. Default 2s when unset.
 	Interval time.Duration
-
-	// NamespaceResolver, when non-nil, is consulted for every candidate PID;
-	// PIDs whose namespace is not in AllowedNamespaces are dropped. When nil,
-	// all libssl-loaded PIDs are emitted.
-	NamespaceResolver NamespaceResolver
-
-	// AllowedNamespaces is the set of K8s namespaces whose PIDs are allowed
-	// to be probed. Empty set with a non-nil NamespaceResolver means "no
-	// namespaces allowed" (i.e. discovery emits nothing). Empty set with a
-	// nil resolver means "no filtering" (every libssl-loaded PID is emitted).
-	AllowedNamespaces map[string]struct{}
 
 	// ProcRoot defaults to /proc. DaemonSet deployments pass /host/proc so
 	// the PIDs we discover match BPF-emitted root-namespace PIDs.
 	ProcRoot string
 
 	// NetnsInodeFilter, when non-zero, restricts discovery to PIDs whose
-	// /proc/<pid>/ns/net inode matches this value. This provides pod-level
-	// precision: only processes inside the target container's network namespace
-	// are emitted, regardless of what Kubernetes namespace they belong to.
-	//
-	// Takes priority over NamespaceResolver/AllowedNamespaces when non-zero.
-	// Use this in the DaemonSet per-pod path to avoid N× duplicate captures
-	// when a namespace has multiple pod replicas (horizontal scaling).
+	// /proc/<pid>/ns/net inode matches, preventing duplicate captures across
+	// pod replicas.
 	NetnsInodeFilter uint64
 
 	// JVMs also emits JVMs (Target.JVM), whether or not they use libssl.
@@ -151,20 +123,15 @@ func scanProc(procRoot string, keep func(pid uint32) bool, jvms bool) ([]Target,
 	return targets, nil
 }
 
-// Watch returns a channel of Target events. Polls /proc every
-// opts.Interval and emits:
+// Watch returns a channel of Target events, polling /proc at interval:
 //
-//   - One Target{Removed:false, Lib:...} the first time a PID is observed
-//     with libssl mapped (or, with opts.JVMs, as a JVM) and (if a
-//     NamespaceResolver is set) whose namespace is in AllowedNamespaces.
-//   - One Target{Removed:true}          when a previously-emitted PID is
-//     no longer visible in /proc, its namespace falls out of scope, or it
-//     now belongs to a new process (PID reuse).
+//   - One Target{Removed:false, Lib:...} when a PID first appears with
+//     libssl mapped (or, with opts.JVMs, as a JVM).
+//   - One Target{Removed:true} when an emitted PID disappears or a new
+//     process reuses it.
 //
-// Callers consume the channel and attach/detach uprobes accordingly.
-//
-// Watch is a convenience wrapper around WatchWith that disables namespace
-// filtering. Prefer WatchWith for production use with namespace scoping.
+// Receivers must treat repeated non-removed events for the same PID as updates.
+// WatchWith accepts additional options.
 func Watch(ctx context.Context, interval time.Duration) <-chan Target {
 	return WatchWith(ctx, WatchOpts{Interval: interval})
 }
@@ -190,35 +157,19 @@ func pidNetnsInode(procRoot string, pid uint32) uint64 {
 	return st.Ino
 }
 
-// WatchWith starts the discovery loop with full options. See Watch for a
-// simpler variant without namespace filtering.
+// WatchWith is Watch with explicit discovery options.
 func WatchWith(ctx context.Context, opts WatchOpts) <-chan Target {
 	if opts.Interval <= 0 {
 		opts.Interval = 2 * time.Second
 	}
 	out := make(chan Target, 64)
-	// seen[pid] = last successful Target we emitted for this pid (held so we
-	// can recompute the namespace allow check on each scan).
 	seen := make(map[uint32]Target)
 
 	allowed := func(pid uint32) bool {
-		// Pod-level filter: inode match takes priority over namespace resolver.
-		// Eliminates N× duplicate captures for scaled (multi-replica) pods.
 		if opts.NetnsInodeFilter != 0 {
 			return pidNetnsInode(opts.ProcRoot, pid) == opts.NetnsInodeFilter
 		}
-		if opts.NamespaceResolver == nil {
-			return true
-		}
-		ns := opts.NamespaceResolver.Namespace(pid)
-		if ns == "" {
-			// PID is not a kube pod (e.g. host process). Default to NOT
-			// probing — production discovery only wants kube workloads in
-			// scope. Use Watch (no resolver) to capture all PIDs.
-			return false
-		}
-		_, ok := opts.AllowedNamespaces[ns]
-		return ok
+		return true
 	}
 
 	go func() {

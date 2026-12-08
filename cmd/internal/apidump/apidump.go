@@ -56,13 +56,12 @@ var (
 	apidumpServiceName   string
 
 	// HTTPS-via-eBPF capture flags.
-	enableHTTPSCapture    bool
-	httpsLibraries        []string
-	httpsTargetNamespaces []string
-	httpsBodySizeCap      uint32
-	httpsCBPFExcludePort  uint16
-	httpsRateCapPerSec    uint32
-	httpsNoThermostat     bool
+	enableHTTPSCapture   bool
+	httpsLibraries       []string
+	httpsBodySizeCap     uint32
+	httpsCBPFExcludePort uint16
+	httpsRateCapPerSec   uint32
+	httpsNoThermostat    bool
 
 	commonApidumpFlags *CommonApidumpFlags
 )
@@ -342,7 +341,6 @@ func apidumpRunInternal(_ *cobra.Command, _ []string) error {
 		HTTPS: apidump.HTTPSCaptureArgs{
 			Enabled:           httpsEnabled,
 			Libraries:         httpsLibrarySet,
-			TargetNamespaces:  httpsTargetNamespaces,
 			BodySizeCap:       httpsBodySizeCap,
 			CBPFExcludePort:   httpsCBPFExcludePort,
 			RateCapPerSec:     httpsRateCapPerSec,
@@ -552,12 +550,6 @@ func init() {
 		slices.Clone(ebpf.DefaultLibraries),
 		"TLS libraries to capture HTTPS traffic from: openssl, java (preview). Java needs JVMs started with "+
 			"-javaagent here; only kube run loads the agent into running JVMs.",
-	)
-	Cmd.Flags().StringSliceVar(
-		&httpsTargetNamespaces,
-		"https-target-namespaces",
-		nil,
-		"Kubernetes namespaces to attach HTTPS uprobes in. Empty = all namespaces in scope.",
 	)
 	Cmd.Flags().Uint32Var(
 		&httpsBodySizeCap,

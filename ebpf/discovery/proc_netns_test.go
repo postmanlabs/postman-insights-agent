@@ -53,25 +53,18 @@ func ownNetnsInode(t *testing.T) uint64 {
 	return st.Ino
 }
 
-func TestWatchWith_NetnsInodeFilter_ZeroMeansNoFilter(t *testing.T) {
-	// NetnsInodeFilter == 0 must behave identically to no filter set:
-	// the allowed() func must return true for any PID (falls through to
-	// NamespaceResolver == nil branch which returns true).
-	// We test this by checking that the zero-value WatchOpts allowed func
-	// does not restrict PIDs — indirectly via the opts struct logic.
-	opts := WatchOpts{NetnsInodeFilter: 0, NamespaceResolver: nil}
+func TestWatchWith_ZeroNetnsInodeFilter_AllowsAnyPID(t *testing.T) {
+	opts := WatchOpts{NetnsInodeFilter: 0}
 
-	// Build allowed func the same way WatchWith does internally.
-	allowedFn := func(pid uint32) bool {
+	allowed := func(pid uint32) bool {
 		if opts.NetnsInodeFilter != 0 {
 			return pidNetnsInode(opts.ProcRoot, pid) == opts.NetnsInodeFilter
 		}
-		return opts.NamespaceResolver == nil // true when no resolver
+		return true
 	}
 
-	// Any PID should be allowed when both filter and resolver are absent.
-	assert.True(t, allowedFn(1), "PID 1 should be allowed with no filter")
-	assert.True(t, allowedFn(uint32(os.Getpid())), "own PID should be allowed with no filter")
+	assert.True(t, allowed(1), "PID 1 should be allowed with no filter")
+	assert.True(t, allowed(uint32(os.Getpid())), "own PID should be allowed with no filter")
 }
 
 func TestWatchWith_NetnsInodeFilter_OwnInodeAllowsSelf(t *testing.T) {
@@ -117,44 +110,6 @@ func TestWatchWith_NetnsInodeFilter_WrongInodeRejectsSelf(t *testing.T) {
 	assert.False(t, allowedFn(uint32(os.Getpid())),
 		"own PID must be rejected when filter inode does not match")
 }
-
-func TestWatchWith_NetnsInodeFilter_TakesPriorityOverNamespaceResolver(t *testing.T) {
-	// When both NetnsInodeFilter and NamespaceResolver are set, inode wins.
-	// Verify by using a resolver that would accept everything (returns "ns")
-	// but an inode that rejects everything (wrong value) — result must be reject.
-	const wrongInode uint64 = 1
-
-	opts := WatchOpts{
-		NetnsInodeFilter:  wrongInode,
-		NamespaceResolver: alwaysAllowResolver{},
-		AllowedNamespaces: map[string]struct{}{"ns": {}},
-	}
-
-	allowedFn := func(pid uint32) bool {
-		if opts.NetnsInodeFilter != 0 {
-			return pidNetnsInode(opts.ProcRoot, pid) == opts.NetnsInodeFilter
-		}
-		if opts.NamespaceResolver == nil {
-			return true
-		}
-		ns := opts.NamespaceResolver.Namespace(pid)
-		_, ok := opts.AllowedNamespaces[ns]
-		return ok
-	}
-
-	inode := pidNetnsInode("/proc", uint32(os.Getpid()))
-	if inode == wrongInode {
-		t.Skip("extremely unlikely: own netns inode happens to be 1")
-	}
-
-	assert.False(t, allowedFn(uint32(os.Getpid())),
-		"inode filter must take priority over namespace resolver")
-}
-
-// alwaysAllowResolver is a NamespaceResolver that returns "ns" for every PID.
-type alwaysAllowResolver struct{}
-
-func (alwaysAllowResolver) Namespace(_ uint32) string { return "ns" }
 
 // ---------------------------------------------------------------------------
 // WatchWith end-to-end: inode filter emits no targets when nothing matches
