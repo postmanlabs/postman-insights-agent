@@ -182,6 +182,10 @@ type Stats struct {
 	// seen here.
 	WitnessParseFailed uint64
 
+	// ParsedNetworkContent offered to the channel, whether it was enqueued or
+	// dropped. The denominator for PNTDropped.
+	PNTTotal uint64
+
 	// ParsedNetworkContent was dropped because the channel was full.
 	// The channel is full if the collectors are not able to keep up
 	// processing the network content.
@@ -637,6 +641,13 @@ func (s *Stats) RecordNegativeLatency(latencyMs float32) {
 	}
 }
 
+func (s *Stats) IncrPNTTotal() {
+	if s == nil {
+		return
+	}
+	atomic.AddUint64(&s.PNTTotal, 1)
+}
+
 // IncrPNTDropped counts one dropped item, in the total and in its kind.
 func (s *Stats) IncrPNTDropped(kind PNTKind) {
 	if s == nil {
@@ -693,6 +704,7 @@ type Snapshot struct {
 
 	WitnessParseFailed uint64
 
+	PNTTotal         uint64
 	PNTDropped       uint64
 	PNTDroppedByKind [PNTKindCount]uint64
 }
@@ -773,6 +785,7 @@ func (s *Stats) Snapshot() Snapshot {
 
 		WitnessParseFailed: atomic.LoadUint64(&s.WitnessParseFailed),
 
+		PNTTotal:   atomic.LoadUint64(&s.PNTTotal),
 		PNTDropped: atomic.LoadUint64(&s.PNTDropped),
 	}
 	for k := range snap.PNTDroppedByKind {

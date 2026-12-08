@@ -370,6 +370,7 @@ func (p *NetworkTrafficParser) packetToParsedNetworkTraffic(assembler *reassembl
 }
 
 func (p *NetworkTrafficParser) Enqueue(t akinet.ParsedNetworkTraffic) {
+	p.stats.IncrPNTTotal()
 	select {
 	case p.pntCh <- t:
 	default:
