@@ -78,7 +78,7 @@ mock:
 test: mock
 	go test ./...
 
-# No file carries an SPDX line, and the BPF programs declare "GPL"; see the script.
+# Only the BPF programs carry an SPDX line, and they declare "GPL"; see the script.
 check-license-headers:
 	build-scripts/check-license-headers.sh
 

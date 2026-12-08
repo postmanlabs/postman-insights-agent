@@ -100,8 +100,11 @@ string for their BPF code.
 `libssl.bpf.c` is derived from OBI's Apache-2.0 `bpf/generictracer/libssl.c`,
 so it credits OBI in its header and is listed in the root `NOTICE`.
 
-No file carries an `SPDX-License-Identifier` line.
-`build-scripts/check-license-headers.sh` checks both rules in CI.
+The licence string a program declares to the kernel does not say what licence
+its source is under, so each `*.bpf.c` file starts with
+`// SPDX-License-Identifier: Apache-2.0`.
+No other file carries an `SPDX-License-Identifier` line.
+`build-scripts/check-license-headers.sh` checks these rules in CI.
 The `Dockerfile.ebpf` image ships `LICENSE` and `NOTICE` in
 `/usr/share/licenses/postman-insights-agent/`, and `make docker-build-ebpf`
 exports them to `bin/licenses/`.

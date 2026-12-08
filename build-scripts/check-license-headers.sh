@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 #
 # Checks the repository's licence rules (see ebpf/programs/README.md):
-#   - The root LICENSE (Apache-2.0) covers every file, so no file carries an
-#     SPDX line of its own, anywhere in the file.
-#   - Each BPF program (ebpf/programs/*.bpf.c) declares "GPL" to the kernel,
-#     which GPL-only helpers such as bpf_probe_read_user require.
+#   - The root LICENSE (Apache-2.0) covers every file. Only the BPF programs
+#     (ebpf/programs/*.bpf.c) carry an SPDX line, because the licence they
+#     declare to the kernel does not identify their source licence.
+#   - Each BPF program starts with the line
+#       // SPDX-License-Identifier: Apache-2.0
+#     and has no other SPDX line.
+#   - Each BPF program declares "GPL" to the kernel, which GPL-only helpers
+#     such as bpf_probe_read_user require.
 #
 # Usage: build-scripts/check-license-headers.sh
 # Lists the files that break a rule and exits 1, or exits 0.
@@ -15,6 +19,9 @@ cd "$(git rev-parse --show-toplevel)"
 # An SPDX line is a comment: the marker comes after nothing but a comment
 # opener (//, #, /* or *), so mentions in strings and prose do not count.
 spdx_line='^[[:space:]]*(//|#|/\*|\*)[[:space:]]*SPDX-License-Identifier:'
+
+# The first line of every BPF program.
+bpf_spdx='// SPDX-License-Identifier: Apache-2.0'
 
 # The licence a BPF program declares to the kernel, e.g.
 #   char LICENSE[] SEC("license") = "GPL";
@@ -36,11 +43,16 @@ while IFS= read -r f; do
     ebpf/programs/vmlinux.h)
       continue ;;
   esac
-  if grep -qIE -- "$spdx_line" "$f"; then
-    echo "$f: remove the SPDX line; the root LICENSE covers this file"
-    bad=1
-  fi
   if [[ "$f" == ebpf/programs/*.bpf.c ]]; then
+    first=$(head -n 1 "$f")
+    if [[ "$first" != "$bpf_spdx" ]]; then
+      echo "$f: the first line must be \"$bpf_spdx\""
+      bad=1
+    fi
+    if tail -n +2 "$f" | grep -qIE -- "$spdx_line"; then
+      echo "$f: remove the SPDX line after the first line; a BPF program carries one, on its first line"
+      bad=1
+    fi
     # Only a declaration at the start of a line counts, so a commented-out
     # one (// or *) does not.
     declared=$(grep -E "$license_decl" "$f" | grep -oE '"[^"]*"[[:space:]]*;' | grep -oE '"[^"]*"' || true)
@@ -48,6 +60,9 @@ while IFS= read -r f; do
       echo "$f: declares licence ${declared:-none} to the kernel, want one \"GPL\" declaration" | paste -sd ',' -
       bad=1
     fi
+  elif grep -qIE -- "$spdx_line" "$f"; then
+    echo "$f: remove the SPDX line; the root LICENSE covers this file, and only BPF programs carry one"
+    bad=1
   fi
 done <<<"$files"
 
