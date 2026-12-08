@@ -118,13 +118,14 @@ The decoder in `ebpf/events/http2.go` applies these limits per flow direction, i
 
 | Limit | Value (per flow direction) | When reached |
 |---|---|---|
-| `h2MaxStreamBytes` | 1 MiB (1,048,576 bytes) kept per stream: a plain body, or gRPC messages plus the one being reassembled | The stream is truncated. A plain body keeps its prefix, with no marker; gRPC keeps only complete messages and gets `X-Pi-Grpc-Truncated: true`. |
-| `h2MaxGRPCMsgLen` | 1 MiB minus 5 bytes (1,048,571 bytes) per gRPC message, so the message and its prefix fit in `h2MaxStreamBytes` | The stream is truncated as above; messages already complete are kept. |
+| `h2MaxStreamBytes` | 1 MiB (1,048,576 bytes) kept per stream: a plain body, or gRPC messages plus the one being reassembled. Each gRPC message's slice header also counts toward this limit. | The stream is truncated. A plain body keeps its prefix, with no marker; gRPC keeps only complete messages and gets `X-Pi-Grpc-Truncated: true`. |
+| `h2MaxGRPCMsgLen` | `h2MaxStreamBytes` minus the 5-byte gRPC prefix and the retained slice header (1,048,547 bytes on 64-bit platforms), so the whole message and its bookkeeping fit in `h2MaxStreamBytes` | The stream is truncated as above; messages already complete are kept. |
 | `h2MaxStreams` | 1,000 concurrently open streams | The least recently active stream is evicted to make room for a new one. |
 | `h2MaxPendingBytes` | 1 MiB of raw bytes buffered while waiting for a complete frame | A larger frame other than HEADERS, CONTINUATION or PUSH_PROMISE is skipped as its bytes arrive; for DATA, its stream is truncated (gRPC is marked as above). HEADERS, CONTINUATION and PUSH_PROMISE are not skipped: if the buffer passes the cap while one is incomplete, the flow is dropped and counted in `h2_dropped_flows` / `ebpf_h2_flow_dropped`. |
 | `h2MaxHeaderBlockBytes` | 64 KiB (65,536 bytes) of HEADERS and CONTINUATION payload in one header block | The flow is dropped and counted in `h2_dropped_flows` / `ebpf_h2_flow_dropped`. |
 | `h2MaxContinuationFrames` | 32 CONTINUATION frames in one header block | More than 32 drops the flow, counted in `h2_dropped_flows` / `ebpf_h2_flow_dropped`. |
 | `h2MaxStreamHeaderBytes` | 256 KiB (262,144 bytes) of decoded headers kept per stream, counted as name length + value length + 32 bytes per field | Extra header fields are still decoded, so HPACK state stays in sync, but are not kept. |
+| `h2MaxFlowBytes` | 16 MiB (16,777,216 bytes) retained across all stored streams, including bodies, gRPC message bookkeeping, and decoded headers | Least recently active streams are evicted; the flow is not dropped. |
 
 Only the cases that make further decoding unsafe drop the flow: skipping a HEADERS or CONTINUATION frame would desync HPACK's connection-wide dynamic table, and a recovered panic leaves the decoder state untrustworthy.
 A recovered panic also drops the flow and is counted in `h2_dropped_flows` / `ebpf_h2_flow_dropped` and in `h2_decoder_panics` / `ebpf_h2_decoder_panic`; the first one per pod is logged with its stack.

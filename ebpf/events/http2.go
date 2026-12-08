@@ -99,6 +99,9 @@ type h2State struct {
 	// Per-stream state, keyed by stream ID.
 	streams map[uint32]*h2Stream
 
+	// flowBytes is the sum of flowCharge across streams.
+	flowBytes int
+
 	// frames orders stream activity instead of a wall clock: the ordering
 	// is deterministic and never ties, so the least-active stream is always
 	// well-defined.
@@ -213,9 +216,12 @@ type h2Stream struct {
 	// DATA frames; we buffer here and split out one message at a time.
 	grpcMessages [][]byte
 
-	// grpcBytes counts grpcMessages including their 5-byte prefixes, so a
-	// flood of empty messages still counts against h2MaxStreamBytes.
+	// grpcBytes counts grpcMessages including their 5-byte prefixes and slice
+	// headers, so a flood of empty messages still counts against the stream limit.
 	grpcBytes int
+
+	// flowCharge is what this stored stream contributes to its flow's flowBytes.
+	flowCharge int
 
 	// truncated ends body reassembly at a size limit or discarded DATA frame;
 	// later bytes cannot be joined to the retained prefix without inventing a
@@ -227,10 +233,15 @@ type h2Stream struct {
 // gRPC messages plus the partial one being reassembled.
 const h2MaxStreamBytes = 1 * 1024 * 1024
 
-// h2MaxGRPCMsgLen is the largest message that fits in h2MaxStreamBytes once
-// its 5-byte prefix is counted. Truncating larger messages on the prefix
+// h2GRPCMsgOverhead is the slice header each split-out message keeps in
+// grpcMessages. Untyped so limits built from it stay usable as any integer
+// type; a test pins it to unsafe.Sizeof([]byte(nil)).
+const h2GRPCMsgOverhead = 24
+
+// h2MaxGRPCMsgLen is the largest message whose 5-byte prefix and slice header
+// fit with it in h2MaxStreamBytes. Truncating larger messages on the prefix
 // avoids buffering up to the stream limit first.
-const h2MaxGRPCMsgLen = h2MaxStreamBytes - 5
+const h2MaxGRPCMsgLen = h2MaxStreamBytes - 5 - h2GRPCMsgOverhead
 
 // h2MaxHeaderBlockBytes bounds the accumulated HEADERS+CONTINUATION bytes of
 // one header block. RFC 7540 sets no limit on a block spread across
@@ -308,7 +319,7 @@ func (s *h2State) resetStreams(ids []uint32, epoch uint64) {
 		return
 	}
 	for _, id := range ids {
-		delete(s.streams, id)
+		s.removeStream(id)
 	}
 }
 
@@ -327,6 +338,7 @@ func (s *h2State) bidiID() akinet.TCPBidiID {
 func (s *h2State) resetForNewConnection() {
 	s.hpack = hpack.NewDecoder(4096, nil)
 	s.streams = map[uint32]*h2Stream{}
+	s.flowBytes = 0
 	s.headerBlock = s.headerBlock[:0]
 	s.headersStreamID = 0
 	s.headersEndStream = false
@@ -554,6 +566,7 @@ func (s *h2State) beginSkip(ftype, flags uint8, streamID uint32, length int) {
 		if st.isGRPC {
 			st.body = nil
 		}
+		s.rechargeStream(streamID, st)
 	}
 }
 
@@ -579,7 +592,7 @@ func (s *h2State) handleFrame(ftype, flags uint8, streamID uint32, payload []byt
 	case h2FrameData:
 		return s.handleData(flags, streamID, payload, now, ifaceTag)
 	case h2FrameRstStream:
-		delete(s.streams, streamID)
+		s.removeStream(streamID)
 		s.resets = append(s.resets, streamID)
 		return akinet.ParsedNetworkTraffic{}, false
 	case h2FrameSettings, h2FramePing, h2FramePriority,
@@ -675,17 +688,22 @@ func (s *h2State) finalizeHeaderBlock(now time.Time, ifaceTag string) (akinet.Pa
 		// telemetry.
 		s.hpackErrors++
 		s.hpackDesynced = true
+		if !isNew {
+			s.rechargeStream(s.headersStreamID, st)
+		}
 		return akinet.ParsedNetworkTraffic{}, false
 	}
 
 	if s.headersEndStream {
-		// A stream ending on HEADERS is never stored, so it can't evict a live one.
-		delete(s.streams, s.headersStreamID)
+		// A new stream ending on HEADERS is never stored or charged.
+		s.removeStream(s.headersStreamID)
 		return s.emit(st, s.headersStreamID, now, ifaceTag)
 	}
 	if isNew {
 		s.insertStream(st)
+		return akinet.ParsedNetworkTraffic{}, false
 	}
+	s.rechargeStream(s.headersStreamID, st)
 	return akinet.ParsedNetworkTraffic{}, false
 }
 
@@ -722,19 +740,53 @@ func (s *h2State) retainHeader(st *h2Stream, f hpack.HeaderField) {
 	}
 }
 
+// leastActive returns the stored stream idle for the most frames, skipping
+// except, which is the stream being charged or not yet stored.
+func (s *h2State) leastActive(except uint32) (uint32, bool) {
+	victim, oldest, found := uint32(0), uint64(0), false
+	for id, st := range s.streams {
+		if id == except {
+			continue
+		}
+		if !found || st.lastActive < oldest {
+			victim, oldest, found = id, st.lastActive, true
+		}
+	}
+	return victim, found
+}
+
 func (s *h2State) insertStream(st *h2Stream) {
 	// Eviction is O(h2MaxStreams); revisit if it shows in profiles.
 	if len(s.streams) >= h2MaxStreams {
-		// Every entry's lastActive predates this frame, so s.frames seeds the minimum.
-		victim, oldest := uint32(0), s.frames
-		for id, other := range s.streams {
-			if other.lastActive < oldest {
-				victim, oldest = id, other.lastActive
-			}
+		if victim, ok := s.leastActive(s.headersStreamID); ok {
+			s.removeStream(victim)
 		}
-		delete(s.streams, victim)
 	}
 	s.streams[s.headersStreamID] = st
+	s.rechargeStream(s.headersStreamID, st)
+}
+
+// rechargeStream keeps the flow total equal to what its stored streams retain.
+// Only the stream that changed is protected from flow-budget eviction.
+func (s *h2State) rechargeStream(id uint32, st *h2Stream) {
+	s.flowBytes += len(st.body) + st.grpcBytes + st.headerBytes - st.flowCharge
+	st.flowCharge = len(st.body) + st.grpcBytes + st.headerBytes
+	for s.flowBytes > h2MaxFlowBytes {
+		victim, ok := s.leastActive(id)
+		if !ok {
+			return
+		}
+		s.removeStream(victim)
+	}
+}
+
+func (s *h2State) removeStream(id uint32) {
+	st := s.streams[id]
+	if st == nil {
+		return
+	}
+	s.flowBytes -= st.flowCharge
+	delete(s.streams, id)
 }
 
 func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now time.Time, ifaceTag string) (akinet.ParsedNetworkTraffic, bool) {
@@ -784,10 +836,20 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 				// Incomplete message — wait for the next DATA frame.
 				break
 			}
+			// Splitting adds the message's slice header; never split when that
+			// would exceed the stream's retained-byte budget.
+			if st.grpcBytes+5+int(msgLen)+h2GRPCMsgOverhead > h2MaxStreamBytes {
+				st.truncateGRPC()
+				break
+			}
 			msg := append([]byte(nil), st.body[5:5+msgLen]...)
 			st.grpcMessages = append(st.grpcMessages, msg)
-			st.grpcBytes += 5 + len(msg)
+			st.grpcBytes += 5 + len(msg) + h2GRPCMsgOverhead
 			st.body = st.body[5+msgLen:]
+			if len(st.body)+st.grpcBytes > h2MaxStreamBytes {
+				st.truncateGRPC()
+				break
+			}
 		}
 		if cut {
 			st.truncateGRPC()
@@ -805,6 +867,7 @@ func (s *h2State) handleData(flags uint8, streamID uint32, payload []byte, now t
 	if flags&h2FlagEndStream != 0 {
 		return s.emitStream(streamID, now, ifaceTag)
 	}
+	s.rechargeStream(streamID, st)
 	return akinet.ParsedNetworkTraffic{}, false
 }
 
@@ -819,7 +882,7 @@ func (st *h2Stream) truncateGRPC() {
 // removes the stream state.
 func (s *h2State) emitStream(streamID uint32, now time.Time, ifaceTag string) (akinet.ParsedNetworkTraffic, bool) {
 	st := s.streams[streamID]
-	delete(s.streams, streamID)
+	s.removeStream(streamID)
 	return s.emit(st, streamID, now, ifaceTag)
 }
 

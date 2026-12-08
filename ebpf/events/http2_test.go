@@ -1161,6 +1161,14 @@ func TestH2_SingleOversizedHeaderBlock_LatchesBudgetErr(t *testing.T) {
 	}
 }
 
+// The overhead is untyped so limits built from it stay usable as any integer
+// type; this keeps it honest on the platforms the agent is built for.
+func TestH2GRPCMsgOverhead_MatchesSliceHeader(t *testing.T) {
+	if got, want := h2GRPCMsgOverhead, int(unsafe.Sizeof([]byte(nil))); got != want {
+		t.Errorf("h2GRPCMsgOverhead = %d, want the slice header size %d", got, want)
+	}
+}
+
 func TestH2ResetStreams_OldEpoch_KeepsNewConnectionStream(t *testing.T) {
 	s := newTestH2State()
 	s.epoch = 1
