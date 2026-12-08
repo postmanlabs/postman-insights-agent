@@ -199,9 +199,6 @@ type h2Stream struct {
 	// bound memory.
 	body []byte
 
-	// Whether HEADERS frame indicated END_STREAM (no body coming).
-	endStreamOnHeaders bool
-
 	// lastActive is the flow's frame counter at the stream's latest HEADERS
 	// or DATA frame; the stream-limit eviction drops the smallest value.
 	lastActive uint64
@@ -667,15 +664,13 @@ func (s *h2State) finalizeHeaderBlock(now time.Time, ifaceTag string) (akinet.Pa
 		return akinet.ParsedNetworkTraffic{}, false
 	}
 
+	if s.headersEndStream {
+		// A stream ending on HEADERS is never stored, so it can't evict a live one.
+		delete(s.streams, s.headersStreamID)
+		return s.emit(st, s.headersStreamID, now, ifaceTag)
+	}
 	if isNew {
 		s.insertStream(st)
-	}
-	st.endStreamOnHeaders = s.headersEndStream
-
-	// If END_STREAM was set on the HEADERS frame, the message has no body
-	// and we can emit immediately.
-	if s.headersEndStream {
-		return s.emitStream(s.headersStreamID, now, ifaceTag)
 	}
 	return akinet.ParsedNetworkTraffic{}, false
 }
@@ -811,6 +806,10 @@ func (st *h2Stream) truncateGRPC() {
 func (s *h2State) emitStream(streamID uint32, now time.Time, ifaceTag string) (akinet.ParsedNetworkTraffic, bool) {
 	st := s.streams[streamID]
 	delete(s.streams, streamID)
+	return s.emit(st, streamID, now, ifaceTag)
+}
+
+func (s *h2State) emit(st *h2Stream, streamID uint32, now time.Time, ifaceTag string) (akinet.ParsedNetworkTraffic, bool) {
 	if st == nil {
 		return akinet.ParsedNetworkTraffic{}, false
 	}
