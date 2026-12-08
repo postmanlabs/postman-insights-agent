@@ -605,12 +605,61 @@ func TestH2_HugeHeaderBlock_LatchesBudgetErr(t *testing.T) {
 
 func TestH2_IncompleteFrameOverPendingCap_LatchesBudgetErr(t *testing.T) {
 	s := newTestH2State()
-	hdr := []byte{0xFF, 0xFF, 0xFF, h2FrameData, 0, 0, 0, 0, 1}
+	hdr := []byte{0xFF, 0xFF, 0xFF, h2FrameHeaders, 0, 0, 0, 0, 1}
 
 	s.feed(append(hdr, make([]byte, h2MaxPendingBytes)...), time.Now(), "iface-1")
 
 	if err := s.BudgetErr(); err == nil || err.Error() != "http2: budget exceeded: pending bytes" {
 		t.Errorf("BudgetErr = %v, want pending bytes budget error", err)
+	}
+}
+
+func TestH2_DataFrameOverPendingLimit_TruncatesOnlyThatStream(t *testing.T) {
+	s := newTestH2State()
+	now := time.Now()
+	var out []akinet.ParsedNetworkTraffic
+	out = append(out, s.feed(grpcHeaders(t, 1), now, "iface-1")...)
+
+	// A nonzero byte beyond the gRPC prefix catches accidental payload retention.
+	payload := make([]byte, h2MaxPendingBytes+64*1024)
+	payload[4] = 0x80
+	frame := rawFrame(h2FrameData, h2FlagEndStream, 1, payload)
+	const chunk = 16 * 1024
+	for off := 0; off < len(frame); off += chunk {
+		end := min(off+chunk, len(frame))
+		out = append(out, s.feed(frame[off:end], now, "iface-1")...)
+		if err := s.BudgetErr(); err != nil {
+			t.Fatalf("BudgetErr = %v after %d/%d bytes, want nil", err, end, len(frame))
+		}
+	}
+
+	msg := []byte("ok")
+	framed := append([]byte{0, 0, 0, 0, byte(len(msg))}, msg...)
+	out = append(out, s.feed(grpcHeaders(t, 3), now, "iface-1")...)
+	out = append(out, s.feed(buildDataFrame(3, true, framed), now, "iface-1")...)
+
+	if err := s.BudgetErr(); err != nil {
+		t.Fatalf("BudgetErr = %v, want nil", err)
+	}
+	if len(out) != 2 {
+		t.Fatalf("expected 2 PNTs, got %d", len(out))
+	}
+	req := out[0].Content.(akinet.HTTPRequest)
+	if req.Seq != 1 {
+		t.Errorf("first PNT Seq = %d, want 1", req.Seq)
+	}
+	if got := req.Header.Get("X-Pi-Grpc-Truncated"); got != "true" {
+		t.Errorf("stream 1 X-Pi-Grpc-Truncated = %q, want \"true\"", got)
+	}
+	req = out[1].Content.(akinet.HTTPRequest)
+	if req.Seq != 3 {
+		t.Errorf("second PNT Seq = %d, want 3", req.Seq)
+	}
+	if got := req.Header.Get("X-Pi-Grpc-Truncated"); got != "" {
+		t.Errorf("stream 3 X-Pi-Grpc-Truncated = %q, want unset", got)
+	}
+	if got := req.Body.String(); got != string(msg) {
+		t.Errorf("stream 3 body = %q, want %q", got, msg)
 	}
 }
 

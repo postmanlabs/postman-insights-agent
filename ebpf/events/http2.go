@@ -147,6 +147,12 @@ type h2State struct {
 	// budgetErr latches the first per-flow budget violation, so the caller
 	// can drop only this flow.
 	budgetErr error
+
+	// Oversized payloads are discarded as they arrive so pending stays bounded.
+	// skipEndStream is set only for DATA; emission waits for the last payload byte.
+	skipBytes     int
+	skipStreamID  uint32
+	skipEndStream bool
 }
 
 // BudgetErr returns the first budget violation on this flow, if any.
@@ -307,6 +313,7 @@ func (s *h2State) resetForNewConnection() {
 	s.hpackDesynced = false
 	s.continuationFrames = 0
 	s.budgetErr = nil
+	s.skipBytes = 0
 }
 
 // IsHTTP2Preface returns true if the given bytes start with the HTTP/2
@@ -459,6 +466,14 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) (out []akine
 	}
 
 	for {
+		if s.skipBytes > 0 {
+			if pnt, ok := s.discardSkipped(now, ifaceTag); ok {
+				out = append(out, pnt)
+			}
+			if s.skipBytes > 0 {
+				return out
+			}
+		}
 		if len(s.pending) < 9 {
 			return out
 		}
@@ -472,6 +487,13 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) (out []akine
 		fflags := s.pending[4]
 		streamID := binary.BigEndian.Uint32(s.pending[5:9]) & 0x7fffffff
 		if len(s.pending)-9 < int(length) {
+			// HEADERS, CONTINUATION and PUSH_PROMISE carry HPACK
+			// dynamic-table state, so skipping one would desync the decoder.
+			if 9+int64(length) > h2MaxPendingBytes && ftype != h2FrameHeaders &&
+				ftype != h2FrameContinuation && ftype != h2FramePushPromise {
+				s.beginSkip(ftype, fflags, streamID, int(length))
+				continue
+			}
 			// Frame not yet complete — wait for more bytes.
 			if len(s.pending) > h2MaxPendingBytes {
 				s.budgetErr = h2BudgetExceeded{"pending bytes"}
@@ -491,6 +513,37 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) (out []akine
 		// Consume the frame from pending.
 		s.pending = s.pending[9+length:]
 	}
+}
+
+// beginSkip truncates a known DATA stream before discarding its payload so
+// complete gRPC messages survive.
+func (s *h2State) beginSkip(ftype, flags uint8, streamID uint32, length int) {
+	s.frames++
+	s.pending = s.pending[9:]
+	s.skipBytes = length
+	s.skipEndStream = ftype == h2FrameData && flags&h2FlagEndStream != 0
+	if ftype != h2FrameData {
+		return
+	}
+	s.skipStreamID = streamID
+	if st := s.streams[streamID]; st != nil {
+		st.lastActive = s.frames
+		if st.isGRPC {
+			st.truncateGRPC()
+		}
+	}
+}
+
+// discardSkipped returns a stream only after an END_STREAM DATA payload has
+// been fully discarded.
+func (s *h2State) discardSkipped(now time.Time, ifaceTag string) (akinet.ParsedNetworkTraffic, bool) {
+	n := min(s.skipBytes, len(s.pending))
+	s.pending = s.pending[n:]
+	s.skipBytes -= n
+	if s.skipBytes > 0 || !s.skipEndStream {
+		return akinet.ParsedNetworkTraffic{}, false
+	}
+	return s.emitStream(s.skipStreamID, now, ifaceTag)
 }
 
 func (s *h2State) handleFrame(ftype, flags uint8, streamID uint32, payload []byte, now time.Time, ifaceTag string) (akinet.ParsedNetworkTraffic, bool) {
