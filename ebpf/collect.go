@@ -39,6 +39,11 @@ type DiscoveryChan = <-chan discovery.Target
 // the eBPF subsystem is unavailable.
 var ErrUnsupported = errors.New("ebpf: HTTPS capture not supported on this platform/build")
 
+// ErrKernelTooOld is matched (errors.Is) by the error Start, Collect and
+// NewNodeCollector return when the BPF programs fail to load on a kernel older
+// than 5.10.
+var ErrKernelTooOld = loader.ErrKernelTooOld
+
 // Args bundles configuration for Collect.
 type Args struct {
 	LoadArgs
