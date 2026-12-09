@@ -37,7 +37,7 @@ type HTTPSCaptureStats struct {
 	MessagesEmitted uint64 // HTTP messages parsed (from adapter)
 	FlowsDropped    uint64 // adapter flow drops (parse error / oversize)
 	H2HPACKDesyncs  uint64 // HTTP/2 connections dropped due to HPACK desync (mid-attach)
-	ConnsClosed     uint64 // OpenSSL connections with data ended by SSL_free (from adapter)
+	ConnsReused     uint64 // OpenSSL connections whose SSL* SSL_new returned for a new one (from adapter)
 	CurrentCapBytes uint32 // current max_capture_bytes (thermostat-adjusted)
 	CPUPercent      float64
 
@@ -94,9 +94,9 @@ func (s HTTPSCaptureStats) format(scope statsScope) string {
 	switch scope {
 	case scopePod:
 		line = fmt.Sprintf(
-			"probes=%d flows_active=%d events=%d bytes=%d msgs=%d dropped_flows=%d h2_hpack_desyncs=%d conns_closed=%d",
+			"probes=%d flows_active=%d events=%d bytes=%d msgs=%d dropped_flows=%d h2_hpack_desyncs=%d conns_reused=%d",
 			s.ProbesAttached, s.FlowsActive, s.EventsEmitted, s.BytesCaptured,
-			s.MessagesEmitted, s.FlowsDropped, s.H2HPACKDesyncs, s.ConnsClosed)
+			s.MessagesEmitted, s.FlowsDropped, s.H2HPACKDesyncs, s.ConnsReused)
 		if s.JavaEnabled {
 			line += fmt.Sprintf(" java_events=%d java_agents_alive=%d java_agents_capturing=%d",
 				s.JavaEvents, s.JavaAgentsAlive, s.JavaAgentsCapturing)
@@ -118,10 +118,10 @@ func (s HTTPSCaptureStats) format(scope statsScope) string {
 		line = fmt.Sprintf(
 			"probes=%d flows_active=%d events=%d bytes=%d msgs=%d "+
 				"dropped_ringbuf=%d dropped_flows=%d read_failures=%d "+
-				"h2_hpack_desyncs=%d conns_closed=%d cap_bytes=%d cpu=%.1f%%",
+				"h2_hpack_desyncs=%d conns_reused=%d cap_bytes=%d cpu=%.1f%%",
 			s.ProbesAttached, s.FlowsActive, s.EventsEmitted, s.BytesCaptured,
 			s.MessagesEmitted, s.EventsDropped, s.FlowsDropped, s.ReadFailures,
-			s.H2HPACKDesyncs, s.ConnsClosed, s.CurrentCapBytes, s.CPUPercent)
+			s.H2HPACKDesyncs, s.ConnsReused, s.CurrentCapBytes, s.CPUPercent)
 		if s.JavaEnabled {
 			line += fmt.Sprintf(
 				" java_frames=%d java_events=%d java_dropped_ringbuf=%d java_netns_rejected=%d java_malformed=%d"+
@@ -184,7 +184,7 @@ func readHTTPSStats(scope statsScope, src httpsStatsSources) HTTPSCaptureStats {
 		s.MessagesEmitted = adapterStats.MessagesEmitted
 		s.FlowsDropped = adapterStats.FlowsDropped
 		s.H2HPACKDesyncs = adapterStats.H2HPACKDesyncs
-		s.ConnsClosed = adapterStats.ConnsClosed
+		s.ConnsReused = adapterStats.ConnsReused
 		s.JavaAgentsAlive = adapterStats.JavaAgentsAlive
 		s.JavaAgentsCapturing = adapterStats.JavaAgentsCapturing
 		if scope == scopePod {

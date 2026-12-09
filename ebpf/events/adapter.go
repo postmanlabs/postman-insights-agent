@@ -47,12 +47,12 @@ const MaxPendingPerFlow = 1 * 1024 * 1024
 //	    handles HTTP keep-alive pipelining: one TCP/SSL flow carrying
 //	    N back-to-back requests or responses).
 //
-// The flow is forgotten after a configurable idle timeout (default 30s), or
-// when its connection ends: the Java agent reports the close (KindJavaClose),
-// or OpenSSL frees the SSL* (KindSSLFree). Either also completes a message
-// delimited by the close. Forgetting at SSL_free matters because servers such
-// as nginx give a freed SSL*'s address to the next connection, which would
-// otherwise inherit the last one's parser state.
+// The flow is forgotten after a configurable idle timeout (default 30s), when
+// the Java agent reports that its connection closed (KindJavaClose), or when
+// OpenSSL returns its SSL* for a new connection (KindSSLNew). Each also
+// completes a message delimited by the close. The last matters because
+// servers such as nginx give a freed SSL*'s address to the next connection,
+// which would otherwise inherit the last one's parser state.
 //
 // HEARTBEAT events (KindJavaHeartbeat) from Java agents carry no traffic;
 // the adapter keeps each agent's last status, for Stats and a log line when
@@ -98,9 +98,10 @@ type Adapter struct {
 	// much H2 traffic we currently cannot decode.
 	H2HPACKDesyncs uint64
 
-	// ConnsClosed counts the OpenSSL connections that carried data and were
-	// ended by SSL_free (KindSSLFree), not by the idle timeout.
-	ConnsClosed uint64
+	// ConnsReused counts the OpenSSL connections whose SSL* address SSL_new
+	// returned for a new connection (KindSSLNew) before the idle timeout
+	// forgot them.
+	ConnsReused uint64
 
 	// The data events fed to this adapter (OpenSSL: events and their
 	// captured bytes; Java: events), whatever became of them. A NodeCollector
@@ -124,7 +125,7 @@ type Stats struct {
 	MessagesEmitted uint64
 	FlowsDropped    uint64
 	H2HPACKDesyncs  uint64
-	ConnsClosed     uint64
+	ConnsReused     uint64
 	// EventsFed and BytesFed count the OpenSSL data events fed to the adapter
 	// and their captured bytes, JavaEventsFed the Java data events.
 	EventsFed     uint64
@@ -287,9 +288,11 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 		}
 		a.closeConn(ev.PID, ev.SSLCtx, ev.Time(monoEpoch))
 		return
-	case KindSSLFree:
+	case KindSSLNew:
+		// A new connection on an address the adapter still has state for:
+		// the old connection is over.
 		if a.conns[connKey{PID: ev.PID, SSLCtx: ev.SSLCtx}] != nil {
-			a.ConnsClosed++
+			a.ConnsReused++
 		}
 		a.closeConn(ev.PID, ev.SSLCtx, ev.Time(monoEpoch))
 		return
@@ -700,7 +703,7 @@ func (a *Adapter) Stats() Stats {
 		MessagesEmitted: a.MessagesEmitted,
 		FlowsDropped:    a.FlowsDropped,
 		H2HPACKDesyncs:  a.H2HPACKDesyncs,
-		ConnsClosed:     a.ConnsClosed,
+		ConnsReused:     a.ConnsReused,
 		EventsFed:       a.eventsFed,
 		BytesFed:        a.bytesFed,
 		JavaEventsFed:   a.javaEventsFed,

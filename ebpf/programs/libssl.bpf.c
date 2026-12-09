@@ -291,20 +291,30 @@ int BPF_UPROBE(uprobe_ssl_set_fd, void *ssl, int fd) {
     return 0;
 }
 
-// SSL_free — connection torn down: drop the fd mapping, and tell userspace,
-// which keys a connection's parser state by (pid, SSL*). Servers such as
-// nginx hand a freed SSL*'s address to the next connection, which must not
-// inherit the last one's state (an HTTP/1.1 connection fed to the previous
-// connection's HTTP/2 decoder is lost whole). Not rate-capped: it is one small
-// event per connection, and a dropped one leaves that state behind until the
-// adapter's idle timeout.
+// SSL_free — connection torn down; drop the fd mapping.
 SEC("uprobe/SSL_free")
 int BPF_UPROBE(uprobe_ssl_free, void *ssl) {
     __u64 id = bpf_get_current_pid_tgid();
     __u32 tgid = id >> 32;
     struct ssl_fd_key k = { .tgid = tgid, .ssl = (__u64)ssl };
-    __s32 fd = lookup_fd(tgid, (__u64)ssl);
     bpf_map_delete_elem(&ssl_ctx_to_fd, &k);
+    return 0;
+}
+
+// SSL_new — a new connection's SSL*. Userspace keys a connection's parser
+// state by (pid, SSL*), and servers such as nginx get a freed SSL*'s address
+// back for the next connection, which must not inherit the last one's state
+// (an HTTP/1.1 connection fed to the previous connection's HTTP/2 decoder is
+// lost whole). SSL_new, not SSL_free, marks the boundary: SSL_free only
+// destroys the object when its last reference goes (SSL_up_ref), while an
+// address can only come back from SSL_new. Not rate-capped: it is one small
+// event per connection, and a dropped one leaves the old state behind until
+// the adapter's idle timeout.
+// SSL *SSL_new(SSL_CTX *ctx);
+SEC("uretprobe/SSL_new")
+int BPF_URETPROBE(uretprobe_ssl_new, void *ssl) {
+    __u64 id = bpf_get_current_pid_tgid();
+    __u32 tgid = id >> 32;
     if (!ssl || !pid_allowed(tgid)) return 0;
 
     struct control_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
@@ -318,9 +328,9 @@ int BPF_UPROBE(uprobe_ssl_free, void *ssl) {
     e->ssl_ctx      = (__u64)ssl;
     e->len_total    = 0;
     e->len_captured = 0;
-    e->fd           = fd;
+    e->fd           = -1;
     e->direction    = DIR_EGRESS;         // unused for control events
-    e->kind         = EVENT_KIND_SSL_FREE;
+    e->kind         = EVENT_KIND_SSL_NEW;
     __builtin_memset(e->_pad, 0, sizeof(e->_pad));
     e->netns        = current_netns();
     __builtin_memset(&e->tuple, 0, sizeof(e->tuple));

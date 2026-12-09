@@ -37,6 +37,7 @@ func (*Loader) SSLWriteProgs() (entry, exit any)          { return nil, nil }
 func (*Loader) SSLWriteExProgs() (entry, exit any)        { return nil, nil }
 func (*Loader) SSLSetFDProg() any                         { return nil }
 func (*Loader) SSLFreeProg() any                          { return nil }
+func (*Loader) SSLNewProg() any                           { return nil }
 func (*Loader) ReadCounter(_ uint32) (uint64, error)      { return 0, ErrUnsupported }
 func (*Loader) SetMaxCaptureBytes(_ uint32) error         { return ErrUnsupported }
 func (*Loader) GetMaxCaptureBytes() (uint32, error)       { return 0, ErrUnsupported }
