@@ -113,8 +113,9 @@ func TestAdapter_SSLNew_H2ThenH2(t *testing.T) {
 }
 
 // A response delimited by the connection's close (no Content-Length) is
-// emitted when SSL_new returns its SSL* for the next connection, and the old
-// connection is forgotten.
+// emitted when SSL_new returns its SSL* for the next connection, ending when
+// it was last seen (not when the SSL* came back), and the old connection is
+// forgotten.
 func TestAdapter_SSLNew_CompletesResponse(t *testing.T) {
 	a, out := newTestAdapter(t)
 	const pid, ssl = 903, 0x5514
@@ -124,9 +125,20 @@ func TestAdapter_SSLNew_CompletesResponse(t *testing.T) {
 	if paths, statuses := drainMessages(out); len(paths) != 1 || len(statuses) != 0 {
 		t.Fatalf("before the next SSL_new: requests %v, responses %v; want 1 request and no response", paths, statuses)
 	}
-	control(a, KindSSLNew, pid, ssl, "")
-	if _, statuses := drainMessages(out); len(statuses) != 1 || statuses[0] != 200 {
-		t.Errorf("after the next SSL_new: responses %v, want [200]", statuses)
+	lastSeen := a.flows[FlowKey{PID: pid, SSLCtx: ssl, Direction: DirEgress}].lastSeen
+	// The SSL* comes back 5 s after the response's last bytes.
+	a.Feed(&SSLEvent{PID: pid, TID: pid, SSLCtx: ssl, Kind: KindSSLNew, TimestampNS: uint64(lastSeen.Add(5 * time.Second).UnixNano())}, time.Unix(0, 0))
+	select {
+	case pnt := <-out:
+		resp, ok := pnt.Content.(akinet.HTTPResponse)
+		if !ok || resp.StatusCode != 200 {
+			t.Fatalf("after the next SSL_new: got %+v, want the 200 response", pnt.Content)
+		}
+		if !pnt.FinalPacketTime.Equal(lastSeen) {
+			t.Errorf("FinalPacketTime = %v, want the response's last-seen time %v", pnt.FinalPacketTime, lastSeen)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the next SSL_new did not complete the response")
 	}
 	if n, _ := a.Snapshot(); n != 0 || len(a.conns) != 0 {
 		t.Errorf("%d flows and %d connections left after the next SSL_new", n, len(a.conns))

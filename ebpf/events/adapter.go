@@ -290,11 +290,12 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 		return
 	case KindSSLNew:
 		// A new connection on an address the adapter still has state for:
-		// the old connection is over.
+		// the old connection is over. It closed some time before SSL_new,
+		// so it ends when it was last seen, not now.
 		if a.conns[connKey{PID: ev.PID, SSLCtx: ev.SSLCtx}] != nil {
 			a.ConnsReused++
 		}
-		a.closeConn(ev.PID, ev.SSLCtx, ev.Time(monoEpoch))
+		a.closeConn(ev.PID, ev.SSLCtx, time.Time{})
 		return
 	default:
 		// A kind this adapter does not know carries no traffic it can parse.
@@ -610,15 +611,21 @@ func (a *Adapter) forgetFlow(key FlowKey, st *flowState) {
 
 // closeConn ends a connection: it completes the message in progress in each
 // direction (a response delimited by the close is complete now), then
-// forgets the connection. Caller holds a.mu.
-func (a *Adapter) closeConn(pid uint32, sslCtx uint64, now time.Time) {
+// forgets the connection. closedAt is when the connection closed; when it is
+// zero (the close itself was not seen), each direction ends when it was last
+// seen, as in GC. Caller holds a.mu.
+func (a *Adapter) closeConn(pid uint32, sslCtx uint64, closedAt time.Time) {
 	for _, dir := range []uint8{DirIngress, DirEgress} {
 		key := FlowKey{PID: pid, SSLCtx: sslCtx, Direction: dir}
 		st := a.flows[key]
 		if st == nil {
 			continue
 		}
-		a.finishMessage(key, st, now)
+		end := closedAt
+		if end.IsZero() {
+			end = st.lastSeen
+		}
+		a.finishMessage(key, st, end)
 		a.forgetFlow(key, st)
 	}
 }
