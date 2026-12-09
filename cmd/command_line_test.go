@@ -43,6 +43,17 @@ func TestRedactCommandLine(t *testing.T) {
 			want: []string{"postman-insights-agent", "apidump", "--", "--proxy", "http://xxxxx@proxy"},
 		},
 		{
+			// A string flag can take "--proxy" as its value.
+			name: "--proxy as a flag value",
+			args: []string{"postman-insights-agent", "--log-format", "--proxy", "--proxy", "http://alice:s3cr3t@proxy:3128", "apidump"},
+			want: []string{"postman-insights-agent", "--log-format", "--proxy", "--proxy", "http://xxxxx@proxy:3128", "apidump"},
+		},
+		{
+			name: "--proxy as a flag value, then --proxy=",
+			args: []string{"postman-insights-agent", "--log-format", "--proxy", "--proxy=http://alice:s3cr3t@proxy:3128"},
+			want: []string{"postman-insights-agent", "--log-format", "--proxy", "--proxy=http://xxxxx@proxy:3128"},
+		},
+		{
 			// A string flag can take "--" as its value; --proxy still applies.
 			name: "-- as a flag value",
 			args: []string{"postman-insights-agent", "--log-format", "--", "--proxy=http://alice:s3cr3t@proxy:3128"},

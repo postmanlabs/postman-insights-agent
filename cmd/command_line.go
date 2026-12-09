@@ -21,8 +21,13 @@ func redactCommandLine(args []string) []string {
 		// that looks like the flag only changes telemetry.
 		switch {
 		case arg == proxyFlag && i+1 < len(redacted):
-			redacted[i+1] = rest.RedactProxyAddress(redacted[i+1])
-			i++
+			// A "--proxy" can itself be another flag's value, as in
+			// "--log-format --proxy --proxy URL": a next token that is the
+			// flag again is left for its own turn of the loop.
+			if next := redacted[i+1]; next != proxyFlag && !strings.HasPrefix(next, proxyFlag+"=") {
+				redacted[i+1] = rest.RedactProxyAddress(next)
+				i++
+			}
 		case strings.HasPrefix(arg, proxyFlag+"="):
 			redacted[i] = proxyFlag + "=" + rest.RedactProxyAddress(strings.TrimPrefix(arg, proxyFlag+"="))
 		}
