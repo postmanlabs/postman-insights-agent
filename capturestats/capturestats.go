@@ -182,6 +182,11 @@ type Stats struct {
 	// seen here.
 	WitnessParseFailed uint64
 
+	// A body was decompressed but hit MaxDecompressedBodySize and was truncated
+	// before the parser saw all of it. The witness is still produced; only the
+	// body content is incomplete, marked via HTTPBody_TRUNCATION_ERROR.
+	BodyDecompressionCapped uint64
+
 	// ParsedNetworkContent was dropped because the channel was full.
 	// The channel is full if the collectors are not able to keep up
 	// processing the network content.
@@ -624,6 +629,13 @@ func (s *Stats) IncrWitnessParseFailed() {
 	atomic.AddUint64(&s.WitnessParseFailed, 1)
 }
 
+func (s *Stats) IncrBodyDecompressionCapped() {
+	if s == nil {
+		return
+	}
+	atomic.AddUint64(&s.BodyDecompressionCapped, 1)
+}
+
 // RecordNegativeLatency buckets a negative processing latency, in
 // milliseconds, into the appropriate counter.
 func (s *Stats) RecordNegativeLatency(latencyMs float32) {
@@ -694,7 +706,8 @@ type Snapshot struct {
 
 	NegativeLatencyUnder1ms, NegativeLatencyUnder1s, NegativeLatencyOver1s uint64
 
-	WitnessParseFailed uint64
+	WitnessParseFailed      uint64
+	BodyDecompressionCapped uint64
 
 	PNTDropped       uint64
 	PNTDroppedByKind [PNTKindCount]uint64
@@ -774,7 +787,8 @@ func (s *Stats) Snapshot() Snapshot {
 		NegativeLatencyUnder1s:  atomic.LoadUint64(&s.NegativeLatencyUnder1s),
 		NegativeLatencyOver1s:   atomic.LoadUint64(&s.NegativeLatencyOver1s),
 
-		WitnessParseFailed: atomic.LoadUint64(&s.WitnessParseFailed),
+		WitnessParseFailed:      atomic.LoadUint64(&s.WitnessParseFailed),
+		BodyDecompressionCapped: atomic.LoadUint64(&s.BodyDecompressionCapped),
 
 		PNTDropped: atomic.LoadUint64(&s.PNTDropped),
 	}

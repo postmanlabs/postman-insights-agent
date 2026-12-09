@@ -439,6 +439,10 @@ func (c *BackendCollector) Process(t akinet.ParsedNetworkTraffic) error {
 		return nil
 	}
 
+	if partial.BodyDecompressionCapped {
+		c.stats.IncrBodyDecompressionCapped()
+	}
+
 	if val, ok := c.pairCache.LoadAndDelete(partial.PairKey); ok {
 		pair := val.(*witnessWithInfo)
 
@@ -881,6 +885,9 @@ func messageDirection(isRequest bool) string {
 
 // classifyParseHTTPError returns a closed set and never exposes the error text.
 func classifyParseHTTPError(err error) string {
+	if errors.Is(err, learn.ErrTooManyStackedEncodings) {
+		return "too_many_encodings"
+	}
 	if errors.Is(err, io.ErrUnexpectedEOF) {
 		return "truncated"
 	}
