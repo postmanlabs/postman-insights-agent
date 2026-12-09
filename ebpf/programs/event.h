@@ -13,10 +13,11 @@
 #define DIR_INGRESS 1  // data the local process is receiving (SSL_read)
 
 // What an event is. Data events carry plaintext (struct ssl_event). The others
-// come from the Java agent's control frames and use struct control_event.
+// use struct control_event: the Java agent's control frames, and SSL_free.
 #define EVENT_KIND_DATA           0
 #define EVENT_KIND_JAVA_HEARTBEAT 1  // payload: the agent's status, key=value lines
 #define EVENT_KIND_JAVA_CLOSE     2  // the connection ssl_ctx closed; no payload
+#define EVENT_KIND_SSL_FREE       3  // OpenSSL freed ssl_ctx (SSL_free); no payload
 
 // Max plaintext bytes copied per event. Sized to fit an HTTP
 // request/response head plus a typical JSON body. Bodies beyond this are

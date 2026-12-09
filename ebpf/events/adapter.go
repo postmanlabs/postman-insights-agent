@@ -48,8 +48,11 @@ const MaxPendingPerFlow = 1 * 1024 * 1024
 //	    N back-to-back requests or responses).
 //
 // The flow is forgotten after a configurable idle timeout (default 30s), or
-// when the Java agent reports that its connection closed (KindJavaClose),
-// which also completes a message delimited by the close.
+// when its connection ends: the Java agent reports the close (KindJavaClose),
+// or OpenSSL frees the SSL* (KindSSLFree). Either also completes a message
+// delimited by the close. Forgetting at SSL_free matters because servers such
+// as nginx give a freed SSL*'s address to the next connection, which would
+// otherwise inherit the last one's parser state.
 //
 // HEARTBEAT events (KindJavaHeartbeat) from Java agents carry no traffic;
 // the adapter keeps each agent's last status, for Stats and a log line when
@@ -95,6 +98,10 @@ type Adapter struct {
 	// much H2 traffic we currently cannot decode.
 	H2HPACKDesyncs uint64
 
+	// ConnsClosed counts the OpenSSL connections that carried data and were
+	// ended by SSL_free (KindSSLFree), not by the idle timeout.
+	ConnsClosed uint64
+
 	// The data events fed to this adapter (OpenSSL: events and their
 	// captured bytes; Java: events), whatever became of them. A NodeCollector
 	// feeds each pod's adapter only that pod's events, so these are the pod's.
@@ -117,6 +124,7 @@ type Stats struct {
 	MessagesEmitted uint64
 	FlowsDropped    uint64
 	H2HPACKDesyncs  uint64
+	ConnsClosed     uint64
 	// EventsFed and BytesFed count the OpenSSL data events fed to the adapter
 	// and their captured bytes, JavaEventsFed the Java data events.
 	EventsFed     uint64
@@ -276,6 +284,12 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 		// until then), so the messages it completes have them.
 		if conn := a.conns[connKey{PID: ev.PID, SSLCtx: ev.SSLCtx}]; conn != nil {
 			a.tryResolveConn(conn, ev)
+		}
+		a.closeConn(ev.PID, ev.SSLCtx, ev.Time(monoEpoch))
+		return
+	case KindSSLFree:
+		if a.conns[connKey{PID: ev.PID, SSLCtx: ev.SSLCtx}] != nil {
+			a.ConnsClosed++
 		}
 		a.closeConn(ev.PID, ev.SSLCtx, ev.Time(monoEpoch))
 		return
@@ -686,6 +700,7 @@ func (a *Adapter) Stats() Stats {
 		MessagesEmitted: a.MessagesEmitted,
 		FlowsDropped:    a.FlowsDropped,
 		H2HPACKDesyncs:  a.H2HPACKDesyncs,
+		ConnsClosed:     a.ConnsClosed,
 		EventsFed:       a.eventsFed,
 		BytesFed:        a.bytesFed,
 		JavaEventsFed:   a.javaEventsFed,

@@ -23,6 +23,9 @@ const (
 	KindJavaHeartbeat uint8 = 1
 	// KindJavaClose events report that the Java connection SSLCtx closed.
 	KindJavaClose uint8 = 2
+	// KindSSLFree events report that OpenSSL freed SSLCtx (SSL_free): its
+	// connection ended, and the address may come back for the next one.
+	KindSSLFree uint8 = 3
 )
 
 // MaxControlPayload mirrors MAX_CONTROL_PAYLOAD in event.h: the payload of
@@ -47,7 +50,7 @@ type SSLEvent struct {
 	LenTotal    uint32 // total bytes the SSL syscall reported
 	FD          int32  // socket fd associated with the SSL*, or -1 if unknown
 	Direction   uint8  // DirEgress or DirIngress
-	Kind        uint8  // KindData, or a control event (KindJava*)
+	Kind        uint8  // KindData, or a control event (KindJava*, KindSSLFree)
 	_           [2]byte
 	NetNS       uint32    // network-namespace inode (routing key; matches /proc/<pid>/ns/net)
 	Tuple       ConnTuple // the connection's addresses when the kernel knows them (Java events)

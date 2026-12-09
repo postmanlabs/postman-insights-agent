@@ -78,6 +78,7 @@ func TestEventConstantsInSync(t *testing.T) {
 		"EVENT_KIND_DATA":           int(KindData),
 		"EVENT_KIND_JAVA_HEARTBEAT": int(KindJavaHeartbeat),
 		"EVENT_KIND_JAVA_CLOSE":     int(KindJavaClose),
+		"EVENT_KIND_SSL_FREE":       int(KindSSLFree),
 		"MAX_EVENT_PAYLOAD":         MaxEventPayload,
 		"MAX_CONTROL_PAYLOAD":       MaxControlPayload,
 		"CONN_FAMILY_UNKNOWN":       int(ConnFamilyUnknown),

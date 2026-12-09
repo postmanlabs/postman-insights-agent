@@ -130,7 +130,7 @@ func TestHTTPSCaptureStatsScopes(t *testing.T) {
 		return out
 	}
 	assert.Equal(t, []string{"probes", "flows_active", "events", "bytes", "msgs", "dropped_flows", "h2_hpack_desyncs",
-		"java_events", "java_agents_alive", "java_agents_capturing"}, keys(s.format(scopePod)))
+		"conns_closed", "java_events", "java_agents_alive", "java_agents_capturing"}, keys(s.format(scopePod)))
 	assert.Equal(t, []string{"probes", "events", "bytes", "dropped_ringbuf", "read_failures", "cap_bytes", "cpu",
 		"java_frames", "java_events", "java_dropped_ringbuf", "java_netns_rejected", "java_malformed",
 		"java_conn_unbound", "java_conn_handoffs",
