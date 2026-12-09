@@ -40,7 +40,13 @@ func TestRedactCommandLine(t *testing.T) {
 		{
 			name: "after --",
 			args: []string{"postman-insights-agent", "apidump", "--", "--proxy", "alice:s3cr3t@proxy"},
-			want: []string{"postman-insights-agent", "apidump", "--", "--proxy", "alice:s3cr3t@proxy"},
+			want: []string{"postman-insights-agent", "apidump", "--", "--proxy", "http://xxxxx@proxy"},
+		},
+		{
+			// A string flag can take "--" as its value; --proxy still applies.
+			name: "-- as a flag value",
+			args: []string{"postman-insights-agent", "--log-format", "--", "--proxy=http://alice:s3cr3t@proxy:3128"},
+			want: []string{"postman-insights-agent", "--log-format", "--", "--proxy=http://xxxxx@proxy:3128"},
 		},
 	}
 	for _, tc := range tests {

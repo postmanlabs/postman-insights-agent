@@ -24,6 +24,8 @@ func TestParseProxyAddress(t *testing.T) {
 		{"socks5://proxy.example.com:1080", "socks5", "proxy.example.com:1080", ""},
 		{"http://alice:s3cr3t@proxy.example.com:3128", "http", "proxy.example.com:3128", "alice:s3cr3t"},
 		{"alice:s3cr3t@proxy.example.com:3128", "http", "proxy.example.com:3128", "alice:s3cr3t"},
+		{"//proxy.example.com:3128", "http", "proxy.example.com:3128", ""},
+		{"http://alice:s3%2Fcr3t@proxy.example.com:3128", "http", "proxy.example.com:3128", "alice:s3%2Fcr3t"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.address, func(t *testing.T) {
@@ -44,6 +46,10 @@ func TestParseProxyAddressErrorsDoNotQuoteInput(t *testing.T) {
 	for _, address := range []string{
 		"http://alice:s3cr3t@[::1",
 		"http://",
+		// An unescaped '/', '?' or '#' in the password.
+		"http://alice:12/s3cr3t@proxy.example.com:3128",
+		"http://alice:12?s3cr3t@proxy.example.com:3128",
+		"http://alice:12#s3cr3t@proxy.example.com:3128",
 	} {
 		_, err := parseProxyAddress(address)
 		require.Error(t, err, address)
@@ -65,6 +71,9 @@ func TestRedactProxyAddress(t *testing.T) {
 		// Unparsable: replaced whole when it may hold credentials.
 		{"http://alice:s3cr3t@[::1", "xxxxx"},
 		{"http://", "http://"},
+		{"http://alice:12/s3cr3t@proxy.example.com:3128", "xxxxx"},
+		{"alice:12?s3cr3t@proxy.example.com:3128", "xxxxx"},
+		{"//alice:s3cr3t@proxy.example.com:3128", "http://xxxxx@proxy.example.com:3128"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.address, func(t *testing.T) {

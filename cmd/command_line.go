@@ -16,10 +16,10 @@ func redactCommandLine(args []string) []string {
 	redacted := slices.Clone(args)
 	for i := 0; i < len(redacted); i++ {
 		arg := redacted[i]
+		// No stop at "--": a string flag can take "--" as its value, as in
+		// "--log-format -- --proxy=...", and redacting a positional argument
+		// that looks like the flag only changes telemetry.
 		switch {
-		case arg == "--":
-			// Everything after "--" is positional, not flags.
-			return redacted
 		case arg == proxyFlag && i+1 < len(redacted):
 			redacted[i+1] = rest.RedactProxyAddress(redacted[i+1])
 			i++

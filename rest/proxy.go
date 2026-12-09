@@ -20,7 +20,11 @@ const redactedProxyUserinfo = "xxxxx"
 // "proxy.example.com" as a path, both with no host to dial.
 func parseProxyAddress(address string) (*url.URL, error) {
 	raw := address
-	if !strings.Contains(raw, "://") {
+	switch {
+	case strings.HasPrefix(raw, "//"):
+		// A URL without a scheme, "//proxy.example.com:3128".
+		raw = "http:" + raw
+	case !strings.Contains(raw, "://"):
 		raw = "http://" + raw
 	}
 	u, err := url.Parse(raw)
@@ -31,6 +35,12 @@ func parseProxyAddress(address string) (*url.URL, error) {
 	}
 	if u.Host == "" {
 		return nil, errors.New("no proxy host")
+	}
+	// An unescaped '/', '?' or '#' in a password ends the host early, as in
+	// "http://alice:12/3@proxy:3128", so the password lands in the path and
+	// would be logged as is. Rejected, so callers redact the whole value.
+	if strings.Contains(u.Path+u.RawQuery+u.Fragment, "@") {
+		return nil, errors.New("user name or password not percent-encoded")
 	}
 	return u, nil
 }
