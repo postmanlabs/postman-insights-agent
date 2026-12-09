@@ -4,6 +4,7 @@ package apidump
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -356,7 +357,11 @@ func prepareHTTPSCapture(args *Args) *httpsCapture {
 		return &httpsCapture{libraries: args.HTTPS.Libraries}
 	}
 	c, err := ebpf.Start(httpsLoadArgs(args))
-	if err != nil {
+	if errors.Is(err, ebpf.ErrKernelTooOld) {
+		printer.Stderr.Warningf("HTTPS capture (eBPF) disabled: %v. HTTP capture is not affected.\n", err)
+		printer.Stderr.Debugf("ebpf: %+v\n", err)
+		return nil
+	} else if err != nil {
 		printer.Stderr.Warningf("HTTPS capture (eBPF) disabled: %v\n", err)
 		return nil
 	}

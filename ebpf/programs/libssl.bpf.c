@@ -145,9 +145,10 @@ static __always_inline void counter_inc(__u32 idx, __u64 by) {
 //   Key:   tgid (__u32)
 //   Value: bucket { tokens, _pad }
 //
-// We use __sync_fetch_and_sub for the atomic decrement so multi-CPU access
-// is safe. If a PID isn't in the map (e.g. wasn't refilled yet), default to
-// "unlimited" — favours availability over strictness.
+// The take is a plain read of the count, then an atomic decrement whose
+// result is unused (see rate_take). If a PID isn't in the map (e.g. wasn't
+// refilled yet), default to "unlimited" - favours availability over
+// strictness.
 struct rate_bucket {
     __s64 tokens;                         // signed, see rate_take
 };
@@ -167,14 +168,18 @@ static __always_inline int rate_take(__u32 tgid) {
     if (!b) {
         return 1;  // unknown PID — don't drop; let userspace catch up
     }
-    // __sync_fetch_and_sub returns the OLD value. At zero or less the bucket
-    // is empty: reject, and give the token back. tokens is signed, so a take
-    // racing on another CPU in between sees a negative count and fails too,
-    // rather than an unsigned count wrapped around to "full".
-    if (__sync_fetch_and_sub(&b->tokens, 1) <= 0) {
-        __sync_fetch_and_add(&b->tokens, 1);
+    // At zero or less the bucket is empty: reject. Otherwise take a token
+    // with an atomic add whose result is unused. That compiles to the plain
+    // atomic add every kernel and JIT supports; a fetching atomic (one that
+    // returns the old value) needs 5.12 on x86_64 and about 5.18 on arm64.
+    // CPUs racing on the last token can each take one, so the cap is
+    // approximate by at most the number of CPUs per refill. tokens is
+    // signed, so the count then dips below zero and never wraps around to
+    // "full".
+    if (*(volatile __s64 *)&b->tokens <= 0) {
         return 0;
     }
+    __sync_fetch_and_add(&b->tokens, -1);
     return 1;
 }
 

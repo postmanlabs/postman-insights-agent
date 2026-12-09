@@ -380,7 +380,10 @@ func StartDaemonset(args DaemonsetArgs) error {
 			EnableJava:        args.HTTPSLibraries.Java,
 			DisableOpenSSL:    !args.HTTPSLibraries.OpenSSL,
 		})
-		if err != nil {
+		if errors.Is(err, ebpf.ErrKernelTooOld) {
+			printer.Warningf("ebpf: HTTPS capture is off on this node: %v. HTTP capture is not affected.\n", err)
+			printer.Debugf("ebpf: %+v\n", err)
+		} else if err != nil {
 			printer.Warningf(
 				"ebpf: failed to initialise node-scoped BPF collector (%v); "+
 					"HTTPS capture will be disabled for all monitored pods on this node.\n", err)
