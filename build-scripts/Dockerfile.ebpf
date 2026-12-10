@@ -19,16 +19,19 @@ FROM eclipse-temurin:21-jdk AS java-agent
 ARG AGENT_VERSION=0.0.0-dev
 WORKDIR /src
 COPY java-agent/ java-agent/
+# The jar carries the repository's LICENSE and NOTICE.
+COPY LICENSE NOTICE ./
 COPY build-scripts/java-capture-files.sh build-scripts/
 RUN sh build-scripts/java-capture-files.sh jar /out/opt-postman "${AGENT_VERSION}"
 
 FROM golang:1.25-bookworm AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        clang llvm bpftool libbpf-dev libpcap-dev make git ca-certificates \
+        clang llvm bpftool libbpf-dev libpcap-dev make git ca-certificates unzip \
     && rm -rf /var/lib/apt/lists/*
 
-RUN go install github.com/cilium/ebpf/cmd/bpf2go@v0.18.0
+RUN go install github.com/cilium/ebpf/cmd/bpf2go@v0.18.0 && \
+    go install github.com/google/go-licenses/v2@v2.0.1
 ENV PATH="/root/go/bin:${PATH}"
 
 WORKDIR /src
@@ -64,6 +67,14 @@ RUN cd ebpf/loader && go generate -tags insights_bpf ./... && cd /src && \
     go build -tags insights_bpf -o /out/postman-insights-agent . && \
     sh build-scripts/java-capture-files.sh helper /out/opt-postman
 
+# Third-party licence notices for the binaries and the Java agent jar. libpcap
+# is linked dynamically here, so the Debian package below brings its own
+# copyright file.
+COPY --from=java-agent /out/opt-postman/postman-insights-java-agent.jar /tmp/
+RUN build-scripts/third-party-notices.sh --tags insights_bpf --bpf \
+        --jar /tmp/postman-insights-java-agent.jar /out/licenses \
+        . ./cmd/postman-insights-jvm-attach
+
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libpcap0.8 ca-certificates \
@@ -71,6 +82,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /out/postman-insights-agent /usr/local/bin/postman-insights-agent
 COPY --from=java-agent /out/opt-postman/ /opt/postman/
 COPY --from=builder /out/opt-postman/ /opt/postman/
+# Licence and attribution notices for the agent (Apache License 2.0 section 4),
+# and for the third-party software in it.
+COPY LICENSE NOTICE /usr/share/licenses/postman-insights-agent/
+COPY --from=builder /out/licenses/ /usr/share/licenses/postman-insights-agent/
 # Requires privileged + CAP_BPF at runtime.
 # See modules/insights_agent_mns/main.tf for the full capability set.
 USER root

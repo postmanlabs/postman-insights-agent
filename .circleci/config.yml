@@ -12,6 +12,9 @@ jobs:
       - image: cimg/go:1.25.11
     steps:
       - checkout
+      - run:
+          name: Check licence headers
+          command: build-scripts/check-license-headers.sh
       - restore_cache:
           keys:
             - go-mod-v4-{{ checksum "go.sum" }}
@@ -35,6 +38,7 @@ jobs:
           command: |
             go install github.com/golang/mock/mockgen@v1.5.0
             go install github.com/cilium/ebpf/cmd/bpf2go@v0.18.0
+            go install github.com/google/go-licenses/v2@v2.0.1
       - run:
           name: Generate vmlinux.h from CI host kernel BTF
           command: |
@@ -47,6 +51,9 @@ jobs:
           name: Build CLI
           command: |
             make
+      - run:
+          name: Check third-party licences
+          command: make third-party-notices
       - run:
           name: Run tests
           command: |

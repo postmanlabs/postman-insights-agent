@@ -1,7 +1,8 @@
 # Builds a Linux CLI binary with eBPF support (insights_bpf tag) and exports
 # it to the local bin/ directory via `make docker-build-ebpf`.
 #
-# Produces only the agent binary — no Java agent JARs or test workloads.
+# Produces the agent binary, and LICENSE and NOTICE in bin/licenses/; no Java
+# agent JARs or test workloads.
 # For a full deployment image (DaemonSet), use build-scripts/Dockerfile.ebpf.
 #
 # Uses Alpine + static linking (same approach as build-scripts/Dockerfile) so
@@ -27,9 +28,11 @@ RUN apk add --no-cache \
         musl-dev \
         linux-headers \
         git \
-        ca-certificates
+        ca-certificates \
+        bash
 
-RUN go install github.com/cilium/ebpf/cmd/bpf2go@v0.18.0
+RUN go install github.com/cilium/ebpf/cmd/bpf2go@v0.18.0 && \
+    go install github.com/google/go-licenses/v2@v2.0.1
 ENV PATH="/root/go/bin:${PATH}"
 
 WORKDIR /src
@@ -62,8 +65,13 @@ RUN set -eu; \
 RUN cd ebpf/loader && go generate -tags insights_bpf ./... && cd /src && \
     go build -tags "insights_bpf,osusergo,netgo" \
         -ldflags "-linkmode external -extldflags '-static'" \
-        -o /out/postman-insights-agent .
+        -o /out/postman-insights-agent . && \
+    build-scripts/third-party-notices.sh --tags insights_bpf,osusergo,netgo \
+        --static-c musl,libpcap --bpf /out/licenses .
 
 FROM scratch AS bin
 
 COPY --from=build /out/postman-insights-agent /postman-insights-agent
+# Licence and attribution notices for the agent (Apache License 2.0 section 4).
+COPY LICENSE NOTICE /licenses/
+COPY --from=build /out/licenses/ /licenses/
