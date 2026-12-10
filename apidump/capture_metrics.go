@@ -96,6 +96,9 @@ func (a *apidump) reportSourceFunnel(source string, currentStats, previousStats 
 	a.reportTelemetryCount(source+"_unmatched_response_stream_pruned", counterDelta(currentStats.UnmatchedResponseStreamPruned, previousStats.UnmatchedResponseStreamPruned))
 	a.reportTelemetryCount(source+"_unmatched_response_stream_capacity_evicted", counterDelta(currentStats.UnmatchedResponseStreamCapacityEvicted, previousStats.UnmatchedResponseStreamCapacityEvicted))
 
+	// Number of parsed network traffic events offered to the collectors,
+	// enqueued or dropped
+	a.reportTelemetryCount(source+"_pnt_total", counterDelta(currentStats.PNTTotal, previousStats.PNTTotal))
 	// Number of parsed network traffic events dropped due to slow collectors
 	a.reportTelemetryCount(source+"_pnt_dropped", counterDelta(currentStats.PNTDropped, previousStats.PNTDropped))
 	// The same drops by what the item was; the kinds sum to the total above.

@@ -116,7 +116,7 @@ The Java agents read the kernel's current payload cap from the control file, so 
 
 | Requirement | Why |
 |---|---|
-| Linux 5.8 or newer (RHEL 8 and its rebuilds on 4.18 through Red Hat's eBPF backports) | CO-RE programs, BPF ring buffer |
+| Linux 5.10 or newer (tested on 5.10, 5.15, 6.1 and 6.12; older distribution kernels with eBPF backports, such as RHEL 8, may work but are not tested) | CO-RE programs, BPF ring buffer (5.8); the rate buckets avoid fetching atomics, which need 5.12 on x86_64 and about 5.18 on arm64; on an older kernel the agent logs that HTTPS capture needs 5.10 and keeps capturing HTTP |
 | `BPF` and `PERFMON` (or `SYS_ADMIN` on older kernels) | load programs, attach uprobes and tracepoints |
 | `hostPID` and the host's `/proc` at `/host/proc` | see the node's processes, with the PIDs the kernel reports |
 | `/sys/kernel/debug` (read-only) and `/sys/fs/bpf` | tracepoint ids, BPF maps |

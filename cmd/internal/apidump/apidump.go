@@ -544,7 +544,7 @@ func init() {
 		"enable-https-capture",
 		false,
 		"Enable HTTPS traffic capture via eBPF uprobes on userspace TLS libraries. "+
-			"Requires a Linux kernel >= 5.8, CAP_BPF + CAP_PERFMON, and a binary built with the insights_bpf build tag.",
+			"Requires a Linux kernel >= 5.10, CAP_BPF + CAP_PERFMON, and a binary built with the insights_bpf build tag.",
 	)
 	Cmd.Flags().StringSliceVar(
 		&httpsLibraries,
