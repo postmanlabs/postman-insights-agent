@@ -130,3 +130,4 @@ require (
 // Merging google/gopacket into akitasoftware/gopacket does not
 // bring along any tags, such as the v1.1.19 release.
 replace github.com/google/gopacket v1.1.19 => github.com/akitasoftware/gopacket v1.1.18-0.20240820200020-7289ae956f70
+replace github.com/akitasoftware/akita-libs v0.0.0-20260925122415-fdcc6b859e07 => ./observability-shared-libs

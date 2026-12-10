@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/akitasoftware/akita-libs/akinet"
-	"github.com/akitasoftware/akita-libs/memview"
 	"github.com/akitasoftware/go-utils/optionals"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -116,36 +115,38 @@ func (princeParserFactory) Name() string {
 	return "PrinceParserFactory"
 }
 
-func (princeParserFactory) Accepts(input memview.MemView, isEnd bool) (decision akinet.AcceptDecision, df int64) {
+func (princeParserFactory) Accepts(input *akinet.ParseBuffer, isEnd bool) (decision akinet.AcceptDecision, df uint) {
 	defer func() {
 		if decision == akinet.NeedMoreData && isEnd {
 			decision = akinet.Reject
-			df = input.Len()
+			df = input.Remaining()
 		}
 	}()
 
-	if input.Len() < int64(len(princeProtoHeader)) {
+	buf := input.Bytes()
+	if len(buf) < len(princeProtoHeader) {
 		return akinet.NeedMoreData, 0
 	}
 
-	i := input.Index(0, []byte(princeProtoHeader))
+	i := bytes.Index(buf, []byte(princeProtoHeader))
 	if i < 0 {
 		// The proto header could have leading bytes in front of it.
-		p := input.Index(0, []byte(princeProtoHeader[0:1]))
+		p := bytes.IndexByte(buf, princeProtoHeader[0])
 		if p >= 0 {
-			return akinet.NeedMoreData, input.Len() - p
+			return akinet.NeedMoreData, uint(len(buf) - p)
 		}
-		return akinet.NeedMoreData, input.Len()
+		return akinet.NeedMoreData, uint(len(buf))
 	}
-	return akinet.Accept, i
+	return akinet.Accept, uint(i)
 }
 
 func (princeParserFactory) CreateParser(id akinet.TCPBidiID, seq, ack reassembly.Sequence) akinet.TCPParser {
 	return &princeParser{}
 }
 
+// Copies and consumes all of its input until the message is complete.
 type princeParser struct {
-	all memview.MemView
+	all []byte
 }
 
 func (*princeParser) Name() string {
@@ -153,28 +154,30 @@ func (*princeParser) Name() string {
 }
 
 // Assumes input starts with the right header.
-func (p *princeParser) Parse(input memview.MemView, isEnd bool) (akinet.ParsedNetworkContent, memview.MemView, int64, error) {
-	p.all.Append(input)
-	bytesConsumed := p.all.Len()
+func (p *princeParser) Parse(input *akinet.ParseBuffer, isEnd bool) (akinet.ParsedNetworkContent, error) {
+	prevLen := len(p.all)
+	p.all = append(p.all, input.Bytes()...)
 
-	barOne := int64(len(princeProtoHeader) - 1)
-	if p.all.GetByte(barOne) != '|' {
-		return nil, memview.MemView{}, bytesConsumed, fmt.Errorf("prince parser got content that does start with prince proto header %s", strconv.Quote(p.all.String()))
+	barOne := len(princeProtoHeader) - 1
+	if p.all[barOne] != '|' {
+		input.Advance(input.Remaining())
+		return nil, fmt.Errorf("prince parser got content that does start with prince proto header %s", strconv.Quote(string(p.all)))
 	}
 
-	barTwo := p.all.Index(barOne+1, []byte("|"))
+	barTwo := bytes.IndexByte(p.all[barOne+1:], '|')
 	if barTwo < 0 {
+		input.Advance(input.Remaining())
 		if isEnd {
-			return nil, memview.MemView{}, bytesConsumed, fmt.Errorf("EOF before parse done")
+			return nil, fmt.Errorf("EOF before parse done")
 		}
 		// Not done yet.
-		return nil, memview.MemView{}, bytesConsumed, nil
+		return nil, nil
 	}
+	barTwo += barOne + 1
 
-	c := akinet.AkitaPrince(p.all.SubView(barOne+1, barTwo).String())
-	unused := p.all.SubView(barTwo+1, p.all.Len())
-	bytesConsumed -= unused.Len()
-	return c, unused, bytesConsumed, nil
+	c := akinet.AkitaPrince(p.all[barOne+1 : barTwo])
+	input.Advance(uint(barTwo + 1 - prevLen))
+	return c, nil
 }
 
 // Prince protocol: pineapple^<payload>^
@@ -184,28 +187,29 @@ func (pineappleParserFactory) Name() string {
 	return "PineappleParserFactory"
 }
 
-func (pineappleParserFactory) Accepts(input memview.MemView, isEnd bool) (decision akinet.AcceptDecision, df int64) {
+func (pineappleParserFactory) Accepts(input *akinet.ParseBuffer, isEnd bool) (decision akinet.AcceptDecision, df uint) {
 	defer func() {
 		if decision == akinet.NeedMoreData && isEnd {
 			decision = akinet.Reject
-			df = input.Len()
+			df = input.Remaining()
 		}
 	}()
 
-	if input.Len() < int64(len(pineappleProtoHeader)) {
+	buf := input.Bytes()
+	if len(buf) < len(pineappleProtoHeader) {
 		return akinet.NeedMoreData, 0
 	}
 
-	i := input.Index(0, []byte(pineappleProtoHeader))
+	i := bytes.Index(buf, []byte(pineappleProtoHeader))
 	if i < 0 {
 		// The proto header could have leading bytes in front of it.
-		p := input.Index(0, []byte(pineappleProtoHeader[0:1]))
+		p := bytes.IndexByte(buf, pineappleProtoHeader[0])
 		if p >= 0 {
-			return akinet.NeedMoreData, input.Len() - p
+			return akinet.NeedMoreData, uint(len(buf) - p)
 		}
-		return akinet.NeedMoreData, input.Len()
+		return akinet.NeedMoreData, uint(len(buf))
 	}
-	return akinet.Accept, i
+	return akinet.Accept, uint(i)
 }
 
 func (pineappleParserFactory) CreateParser(id akinet.TCPBidiID, seq, ack reassembly.Sequence) akinet.TCPParser {
@@ -219,6 +223,7 @@ func (pineappleParser) Name() string {
 }
 
 // Assumes input starts with the right header.
-func (pineappleParser) Parse(input memview.MemView, isEnd bool) (akinet.ParsedNetworkContent, memview.MemView, int64, error) {
-	return nil, memview.MemView{}, input.Len(), fmt.Errorf("should not get invoked")
+func (pineappleParser) Parse(input *akinet.ParseBuffer, isEnd bool) (akinet.ParsedNetworkContent, error) {
+	input.Advance(input.Remaining())
+	return nil, fmt.Errorf("should not get invoked")
 }

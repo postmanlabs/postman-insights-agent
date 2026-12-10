@@ -2,7 +2,6 @@ package events
 
 import (
 	"fmt"
-	"runtime"
 	"testing"
 	"time"
 
@@ -97,19 +96,20 @@ func TestAdapter_GCForgetsFlowMidBody_NextResponseKeepsBody(t *testing.T) {
 
 // Close must end a parser left mid-body, whose goroutine would otherwise
 // block on its pipe and hold its pool chunks for the life of the process.
-func TestAdapter_CloseWithFlowMidBody_ParserGoroutineEnds(t *testing.T) {
-	a, _ := newTestAdapter(t)
-	before := runtime.NumGoroutine()
+func TestAdapter_CloseWithFlowMidBody_ReleaseBuffers(t *testing.T) {
+	pool, err := buffer_pool.MakeBufferPool(4096, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := akinet.TCPParserFactorySelector{akihttp.NewHTTPRequestParserFactory(pool), akihttp.NewHTTPResponseParserFactory(pool)}
+	out := make(chan akinet.ParsedNetworkTraffic, 8)
+	a := NewAdapter(fs, out)
+
 	feed(t, a, 4848, 0xA, DirEgress, []byte("HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\npartia"))
-	if runtime.NumGoroutine() <= before {
-		t.Fatal("no parser goroutine started")
-	}
 	a.Close()
-	for range 50 {
-		if runtime.NumGoroutine() <= before {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+
+	// The pool only had one chunk so if it was returned, it can be grabbed here
+	if pool.NewBuffer() == nil {
+		t.Fatal("buffer was not returned on Close")
 	}
-	t.Fatalf("goroutines %d after Close, want <= %d", runtime.NumGoroutine(), before)
 }

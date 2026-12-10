@@ -7,7 +7,6 @@ import (
 
 	"github.com/akitasoftware/akita-libs/akid"
 	"github.com/akitasoftware/akita-libs/akinet"
-	"github.com/akitasoftware/akita-libs/memview"
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/reassembly"
@@ -16,39 +15,6 @@ import (
 	"github.com/postmanlabs/postman-insights-agent/printer"
 	"github.com/postmanlabs/postman-insights-agent/telemetry"
 )
-
-// A buffer with a cursor that's advanced as data is consumed
-// +-----------------------------------+
-// | advanced  | remaining             |
-// +-----------------------------------+
-// |           ^ cursor
-type parseBuffer struct {
-	buf    memview.MemView
-	cursor int64
-}
-
-func newParseBuffer(buf memview.MemView) parseBuffer {
-	return parseBuffer{
-		buf:    buf,
-		cursor: 0,
-	}
-}
-
-func (b *parseBuffer) buffer() memview.MemView {
-	return b.buf.SubView(b.cursor, b.buf.Len())
-}
-
-func (b *parseBuffer) advance(count int64) {
-	b.cursor += count
-}
-
-func (b *parseBuffer) pos() int64 {
-	return b.cursor
-}
-
-func (b *parseBuffer) remaining() int64 {
-	return b.buf.Len() - b.cursor
-}
 
 // tcpFlow represents a uni-directional flow of TCP segments along with a
 // bidirectional ID that identifies the tcpFlow in the opposite direction.
@@ -74,12 +40,10 @@ type tcpFlow struct {
 	currentPairSeq  reassembly.Sequence
 	currentPairKind pairAllocKind
 
-	// How much data that was left unused when determining parser, awaiting for more data.
-	// This is a hack to flush data when the flow terminates before a parser has
-	// been selected since reassembled does not get invoked on stream end even if
-	// we use KeepFrom to keep data inside ScatterGather in a previous call to
-	// reassembled.
-	unparsedByteCnt int64
+	// How much data we've seen before emitting a message.
+	// This includes garbage that's discarded prior to a message boundary
+	// as well as a partial message that's currently being parsed.
+	unparsedByteCnt uint
 }
 
 func newTCPFlow(stream *tcpStream, nf, tf gopacket.Flow, directionHint *DirectionHint) *tcpFlow {
@@ -102,13 +66,12 @@ func (f *tcpFlow) reassembled(sg reassembly.ScatterGather) {
 	_, _, isEnd, _ := sg.Info()
 
 	available, _ := sg.Lengths()
-	mv := memview.New(sg.Fetch(available))
-	buf := newParseBuffer(mv)
+	buf := akinet.NewParseBuffer(sg.Fetch(available))
 
-	printer.V(6).Infof("reassembled with %d bytes, isEnd=%v\n", buf.remaining(), isEnd)
+	printer.V(6).Infof("reassembled with %d bytes, isEnd=%v\n", buf.Remaining(), isEnd)
 
 	// Close terminated stream. Finish parsing whatever was in flight.
-	if isEnd && buf.remaining() == 0 && f.currentParser != nil {
+	if isEnd && buf.Remaining() == 0 && f.currentParser != nil {
 		f.parseNext(&buf, isEnd, sg)
 	}
 
@@ -116,32 +79,49 @@ func (f *tcpFlow) reassembled(sg reassembly.ScatterGather) {
 	// all at once when it skips a gap left by a dropped packet. Parse every
 	// complete message now: the next call only comes with this direction's next
 	// packet, so parsing one per call would never catch up on the backlog.
-	for buf.remaining() > 0 {
+	for buf.Remaining() > 0 {
 		if f.currentParser == nil {
 			if !f.makeParser(sg, &buf, isEnd) {
+				sg.KeepFrom(int(buf.Pos()))
 				return
 			}
 		}
 
-		f.parseNext(&buf, isEnd, sg)
+		done := f.parseNext(&buf, isEnd, sg)
+		if done {
+			// The parser left the rest unconsumed until more data arrives. Keep it
+			// for the next reassembled call.
+			sg.KeepFrom(int(buf.Pos()))
+			return
+		}
 	}
+
 }
 
-func (f *tcpFlow) makeParser(sg reassembly.ScatterGather, buf *parseBuffer, isEnd bool) bool {
+// makeParser attempts to select/create a parser by looking at the data in the `buf“.
+// Returns true if the parser was created.
+// Returns false if the parser could not be created (rejected or need more data).
+// In this case, `buf` was advanced passed unrecognizable data and can be called again
+// with more data.
+func (f *tcpFlow) makeParser(sg reassembly.ScatterGather, buf *akinet.ParseBuffer, isEnd bool) bool {
 	// Try to create a new parser.
-	fact, decision, discardFront := f.stream.factorySelector.Select(buf.buffer(), isEnd)
-	if discardFront > 0 {
-		printer.V(6).Infof("discarding %d bytes discarded by all parsers\n", discardFront)
-		f.handleUnparseable(sg.CaptureInfo(int(buf.pos())).Timestamp, discardFront)
-		buf.advance(discardFront)
+	consumedBefore := buf.Pos()
+	fact, decision := f.stream.factorySelector.Select(buf, isEnd)
+
+	// Bytes kept by an earlier NeedMoreData are supplied again in buf, so only
+	// what Select discarded now is dropped.
+	if discarded := buf.Pos() - consumedBefore; discarded > 0 {
+		printer.V(6).Infof("discarding %d bytes discarded by all parsers\n", discarded)
+		f.handleUnparseable(sg.CaptureInfo(int(buf.Pos())).Timestamp, int64(discarded))
 	}
 
 	switch decision {
 	case akinet.NeedMoreData:
 		// Keep data for next reassembled call.
 		printer.V(6).Infof("NeedMoreData to determine parser\n")
-		sg.KeepFrom(int(buf.pos()))
-		f.unparsedByteCnt = buf.remaining()
+
+		// Until the parser is identified, keep the partial as unparsed to report in case of end-of-stream
+		f.unparsedByteCnt = buf.Remaining()
 		return false
 	case akinet.Reject:
 		printer.V(6).Infof("Reject by all parsers\n")
@@ -151,7 +131,7 @@ func (f *tcpFlow) makeParser(sg reassembly.ScatterGather, buf *parseBuffer, isEn
 		printer.V(6).Infof("Accept by %s\n", fact.Name())
 		f.unparsedByteCnt = 0
 
-		acForFirstByte := sg.AssemblerContext(int(buf.pos()))
+		acForFirstByte := sg.AssemblerContext(int(buf.Pos()))
 		ctx, ok := acForFirstByte.(*assemblerCtxWithSeq)
 		if !ok {
 			// Previously we errored in this case:
@@ -179,7 +159,7 @@ func (f *tcpFlow) makeParser(sg reassembly.ScatterGather, buf *parseBuffer, isEn
 				f.reportTelemetryEvent("pcap_parser_discarded_response")
 			}
 
-			f.handleUnparseable(sg.CaptureInfo(int(buf.pos())).Timestamp, int64(buf.remaining()))
+			f.handleUnparseable(sg.CaptureInfo(int(buf.Pos())).Timestamp, int64(buf.Remaining()))
 			return false
 		}
 		if f.stream.pairSeq != nil && isHTTPParserFactory(fact) {
@@ -197,21 +177,26 @@ func (f *tcpFlow) makeParser(sg reassembly.ScatterGather, buf *parseBuffer, isEn
 		return true
 	default:
 		printer.Errorf("unsupported decision type %s, treating data as raw bytes\n", decision)
-		f.handleUnparseable(sg.CaptureInfo(int(buf.pos())).Timestamp, buf.remaining())
+		f.handleUnparseable(sg.CaptureInfo(int(buf.Pos())).Timestamp, int64(buf.Remaining()))
+		buf.Advance(buf.Remaining())
 		return false
 	}
 }
 
-// Parses buf (starting at its current position) to produce the next message.
-// If parse is successful, it enqueues the message to the consumer.
-func (f *tcpFlow) parseNext(buf *parseBuffer, isEnd bool, sg reassembly.ScatterGather) {
-	pnc, unused, numBytesConsumed, err := f.currentParser.Parse(buf.buffer(), isEnd)
-	buf.advance(buf.remaining() - unused.Len())
+// Parses buf (starting at its current Position) to produce the next message.
+// If parse is successful, it enqueues the message to the consumer. Returns true
+// if the parser needs more data before it can consume what is left in buf.
+func (f *tcpFlow) parseNext(buf *akinet.ParseBuffer, isEnd bool, sg reassembly.ScatterGather) (needMoreData bool) {
+	consumedBefore := buf.Pos()
+
+	pnc, err := f.currentParser.Parse(buf, isEnd)
+
+	f.unparsedByteCnt += buf.Pos() - consumedBefore
+	needMoreData = err == nil && pnc == nil && buf.Remaining() > 0
 
 	if err != nil {
-		// Parser failed, return all the bytes passed to the parser so at least we
-		// can still perform leak detection on the raw bytes.
-		f.handleUnparseable(f.parseStart, numBytesConsumed)
+		f.handleUnparseable(f.parseStart, int64(f.unparsedByteCnt))
+		f.unparsedByteCnt = 0
 
 		f.rollbackCurrentPairSeq()
 		f.currentParser = nil
@@ -220,7 +205,7 @@ func (f *tcpFlow) parseNext(buf *parseBuffer, isEnd bool, sg reassembly.ScatterG
 		telemetry.RateLimitError("parser", err)
 	} else if pnc != nil {
 		// Parsing complete.
-		ac := sg.AssemblerContext(int(buf.pos() - 1))
+		ac := sg.AssemblerContext(int(buf.Pos() - 1))
 		var parseEnd time.Time
 		if ac != nil {
 			parseEnd = ac.GetCaptureInfo().Timestamp
@@ -238,7 +223,10 @@ func (f *tcpFlow) parseNext(buf *parseBuffer, isEnd bool, sg reassembly.ScatterG
 		f.currentPairKind = pairAllocNone
 		f.currentParser = nil
 		f.parseStart = time.Time{}
+		f.unparsedByteCnt = 0
 	}
+
+	return needMoreData
 }
 
 // Names passed here must already carry the pcap_ source prefix, the same as
@@ -261,28 +249,31 @@ func (f *tcpFlow) rollbackCurrentPairSeq() {
 func (f *tcpFlow) reassemblyComplete() {
 	if f.currentParser != nil {
 		// We were in the middle of parsing something, give up.
-		pnc, unused, numBytesConsumed, err := f.currentParser.Parse(memview.New(nil), true)
+		buf := akinet.NewParseBuffer(nil)
+		pnc, err := f.currentParser.Parse(&buf, true)
 		if err != nil {
-			f.handleUnparseable(f.parseStart, numBytesConsumed)
+			f.unparsedByteCnt += buf.Pos()
+			f.handleUnparseable(f.parseStart, int64(f.unparsedByteCnt))
 			f.rollbackCurrentPairSeq()
 		} else if pnc != nil {
 			printer.V(6).Infof("ReassemblyComplete parsed additional network traffic with ts: %v", f.parseStart)
 			f.stream.sink.Enqueue(f.toPNT(f.parseStart, f.parseStart, pnc))
 			f.currentPairKind = pairAllocNone
-			f.handleUnparseable(f.parseStart, unused.Len())
+			f.handleUnparseable(f.parseStart, int64(buf.Remaining()))
 		} else {
 			// Forced end with no complete message — undo Accept-time allocation.
 			f.rollbackCurrentPairSeq()
 		}
 		f.currentParser = nil
 		f.parseStart = time.Time{}
+		f.unparsedByteCnt = 0
 	} else if f.unparsedByteCnt > 0 {
 		// The flow terminated before a parser has been selected, flush any bytes
 		// that were buffered waiting for more data to determine parse.
 		// We estimate the time with current time instead of tracking a separate
 		// context since unusedAcceptBuf is unlikely to be used and is almost
 		// certainly very small in size.
-		f.stream.sink.Enqueue(f.toPNT(f.stream.clock.Now(), f.stream.clock.Now(), akinet.DroppedBytes(f.unparsedByteCnt)))
+		f.handleUnparseable(f.stream.clock.Now(), int64(f.unparsedByteCnt))
 	}
 }
 
