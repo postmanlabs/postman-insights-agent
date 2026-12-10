@@ -192,6 +192,9 @@ func (l *Loader) SSLSetFDProg() *ebpf.Program {
 func (l *Loader) SSLFreeProg() *ebpf.Program {
 	return l.libssl.UprobeSslFree
 }
+func (l *Loader) SSLNewProg() *ebpf.Program {
+	return l.libssl.UretprobeSslNew
+}
 
 // OpenExecutable is a thin wrapper around link.OpenExecutable so callers
 // don't have to import cilium/ebpf/link directly.

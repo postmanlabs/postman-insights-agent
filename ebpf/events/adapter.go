@@ -45,9 +45,12 @@ const MaxPendingPerFlow = 1 * 1024 * 1024
 //	    handles HTTP keep-alive pipelining: one TCP/SSL flow carrying
 //	    N back-to-back requests or responses).
 //
-// The flow is forgotten after a configurable idle timeout (default 30s), or
-// when the Java agent reports that its connection closed (KindJavaClose),
-// which also completes a message delimited by the close.
+// The flow is forgotten after a configurable idle timeout (default 30s), when
+// the Java agent reports that its connection closed (KindJavaClose), or when
+// OpenSSL returns its SSL* for a new connection (KindSSLNew). Each also
+// completes a message delimited by the close. The last matters because
+// servers such as nginx give a freed SSL*'s address to the next connection,
+// which would otherwise inherit the last one's parser state.
 //
 // HEARTBEAT events (KindJavaHeartbeat) from Java agents carry no traffic;
 // the adapter keeps each agent's last status, for Stats and a log line when
@@ -93,6 +96,11 @@ type Adapter struct {
 	// much H2 traffic we currently cannot decode.
 	H2HPACKDesyncs uint64
 
+	// ConnsReused counts the OpenSSL connections whose SSL* address SSL_new
+	// returned for a new connection (KindSSLNew) before the idle timeout
+	// forgot them.
+	ConnsReused uint64
+
 	// The data events fed to this adapter (OpenSSL: events and their
 	// captured bytes; Java: events), whatever became of them. A NodeCollector
 	// feeds each pod's adapter only that pod's events, so these are the pod's.
@@ -115,6 +123,7 @@ type Stats struct {
 	MessagesEmitted uint64
 	FlowsDropped    uint64
 	H2HPACKDesyncs  uint64
+	ConnsReused     uint64
 	// EventsFed and BytesFed count the OpenSSL data events fed to the adapter
 	// and their captured bytes, JavaEventsFed the Java data events.
 	EventsFed     uint64
@@ -276,6 +285,15 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 			a.tryResolveConn(conn, ev)
 		}
 		a.closeConn(ev.PID, ev.SSLCtx, ev.Time(monoEpoch))
+		return
+	case KindSSLNew:
+		// A new connection on an address the adapter still has state for:
+		// the old connection is over. It closed some time before SSL_new,
+		// so it ends when it was last seen, not now.
+		if a.conns[connKey{PID: ev.PID, SSLCtx: ev.SSLCtx}] != nil {
+			a.ConnsReused++
+		}
+		a.closeConn(ev.PID, ev.SSLCtx, time.Time{})
 		return
 	default:
 		// A kind this adapter does not know carries no traffic it can parse.
@@ -591,15 +609,21 @@ func (a *Adapter) forgetFlow(key FlowKey, st *flowState) {
 
 // closeConn ends a connection: it completes the message in progress in each
 // direction (a response delimited by the close is complete now), then
-// forgets the connection. Caller holds a.mu.
-func (a *Adapter) closeConn(pid uint32, sslCtx uint64, now time.Time) {
+// forgets the connection. closedAt is when the connection closed; when it is
+// zero (the close itself was not seen), each direction ends when it was last
+// seen, as in GC. Caller holds a.mu.
+func (a *Adapter) closeConn(pid uint32, sslCtx uint64, closedAt time.Time) {
 	for _, dir := range []uint8{DirIngress, DirEgress} {
 		key := FlowKey{PID: pid, SSLCtx: sslCtx, Direction: dir}
 		st := a.flows[key]
 		if st == nil {
 			continue
 		}
-		a.finishMessage(key, st, now)
+		end := closedAt
+		if end.IsZero() {
+			end = st.lastSeen
+		}
+		a.finishMessage(key, st, end)
 		a.forgetFlow(key, st)
 	}
 }
@@ -684,6 +708,7 @@ func (a *Adapter) Stats() Stats {
 		MessagesEmitted: a.MessagesEmitted,
 		FlowsDropped:    a.FlowsDropped,
 		H2HPACKDesyncs:  a.H2HPACKDesyncs,
+		ConnsReused:     a.ConnsReused,
 		EventsFed:       a.eventsFed,
 		BytesFed:        a.bytesFed,
 		JavaEventsFed:   a.javaEventsFed,

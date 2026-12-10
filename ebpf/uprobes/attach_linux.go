@@ -154,6 +154,7 @@ func (m *Manager) attachProbesLocked(exe *link.Executable, opts *link.UprobeOpti
 	wxEnt, wxExt := m.loader.SSLWriteExProgs()
 	setFD := m.loader.SSLSetFDProg()
 	sslFree := m.loader.SSLFreeProg()
+	sslNew := m.loader.SSLNewProg()
 
 	pairs := []probePair{
 		{"SSL_read", rEnt, rExt},
@@ -186,6 +187,15 @@ func (m *Manager) attachProbesLocked(exe *link.Executable, opts *link.UprobeOpti
 			return fmt.Errorf("uprobes: attach %s: %w", s.symbol, err)
 		}
 		att.links = append(att.links, up)
+	}
+
+	// SSL_new's return value is the new connection's SSL*, so it needs only
+	// the return probe.
+	if ret, err := exe.Uretprobe("SSL_new", sslNew, opts); err == nil {
+		att.links = append(att.links, ret)
+	} else if !errors.Is(err, link.ErrNoSymbol) {
+		cleanup()
+		return fmt.Errorf("uprobes: attach uretprobe SSL_new: %w", err)
 	}
 
 	for _, p := range pairs {
