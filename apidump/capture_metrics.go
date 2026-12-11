@@ -47,6 +47,7 @@ func (a *apidump) reportSourceFunnel(source string, currentStats, previousStats 
 	a.reportTelemetryCount(source+"_http_request_postfilter", counterDelta(httpRequests(currentPostfilter), httpRequests(previousPostfilter)))
 	a.reportTelemetryCount(source+"_http_response_postfilter", counterDelta(httpResponses(currentPostfilter), httpResponses(previousPostfilter)))
 	a.reportTelemetryCount(source+"_witness_paired", counterDelta(currentStats.WitnessesPaired, previousStats.WitnessesPaired))
+	a.reportTelemetryCount(source+"_tcp_hole_skipped", counterDelta(currentStats.TCPHoleSkipped, previousStats.TCPHoleSkipped))
 	// Traffic-proportional chain drops. Counters rather than per-message
 	// events because each can be the dominant traffic class; see
 	// capturestats.Stats.RequestsFiltered.

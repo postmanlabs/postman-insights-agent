@@ -116,7 +116,7 @@ func (f *tcpFlow) handleUnparseable(t time.Time, size int64) {
 
 // Handles reassmbled TCP flow data.
 func (f *tcpFlow) reassembled(sg reassembly.ScatterGather) {
-	_, _, isEnd, _ := sg.Info()
+	_, _, isEnd, hole := sg.Info()
 
 	available, _ := sg.Lengths()
 	mv := memview.New(sg.Fetch(available))
@@ -124,9 +124,16 @@ func (f *tcpFlow) reassembled(sg reassembly.ScatterGather) {
 
 	printer.V(6).Infof("reassembled with %d bytes, isEnd=%v\n", buf.remaining(), isEnd)
 
+	if hole > 0 {
+		// The supplied data skips over a hole. Finish parsing whatever we were in the middle of.
+		f.flushInProgress()
+		f.stream.stats.AddTCPHoleSkipped(uint64(hole))
+	}
+
 	// Close terminated stream. Finish parsing whatever was in flight.
 	if isEnd && buf.remaining() == 0 && f.state.currentParser != nil {
-		f.parseNext(&buf, isEnd, sg)
+		f.parseNext(&buf, true, sg)
+		return
 	}
 
 	// One call can carry many messages, e.g. the backlog the assembler releases
@@ -240,8 +247,8 @@ func (f *tcpFlow) rollbackCurrentPairSeq() {
 	f.state.currentPairKind = pairAllocNone
 }
 
-// Marks this flow as finished.
-func (f *tcpFlow) reassemblyComplete() {
+// Sends any partial messages that can be sent and resets the parser
+func (f *tcpFlow) flushInProgress() {
 	if f.state.currentParser != nil {
 		// We were in the middle of parsing something, give up.
 		pnc, unused, numBytesConsumed, err := f.state.currentParser.Parse(memview.New(nil), true)
@@ -249,7 +256,7 @@ func (f *tcpFlow) reassemblyComplete() {
 			f.handleUnparseable(f.state.parseStart, numBytesConsumed)
 			f.rollbackCurrentPairSeq()
 		} else if pnc != nil {
-			printer.V(6).Infof("ReassemblyComplete parsed additional network traffic with ts: %v", f.state.parseStart)
+			printer.V(6).Infof("flushInProgress parsed additional network traffic with ts: %v", f.state.parseStart)
 			f.stream.sink.Enqueue(f.toPNT(f.state.parseStart, f.state.parseEnd, pnc))
 			f.state.currentPairKind = pairAllocNone
 			f.handleUnparseable(f.state.parseStart, unused.Len())
@@ -263,7 +270,6 @@ func (f *tcpFlow) reassemblyComplete() {
 		f.handleUnparseable(f.state.parseStart, f.state.unparsedByteCnt)
 	}
 
-	// Mostly likely not needed as the flow is done
 	f.state.reset()
 }
 
@@ -431,7 +437,7 @@ func (c *tcpStream) ReassembledSG(sg reassembly.ScatterGather, _ reassembly.Asse
 
 func (c *tcpStream) ReassemblyComplete(_ reassembly.AssemblerContext) bool {
 	for _, s := range c.flows {
-		s.reassemblyComplete()
+		s.flushInProgress()
 	}
 
 	// Remove connection from the pool
