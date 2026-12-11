@@ -42,21 +42,9 @@ type Stats struct {
 	// ReassemblyGapFlushed counts TCP streams force-flushed because an
 	// expected-but-missing segment sat unfilled past the reassembler's
 	// timeout -- usually the downstream consequence of a kernel packet drop.
-	NilAssemblerContext           uint64
-	BadAssemblerContextType       uint64
-	NilAssemblerContextAfterParse uint64
-	ZeroValuePacketTimestamp      uint64
-	LastPacketBeforeFirstPacket   uint64
-	ReassemblyGapFlushed          uint64
-
-	// The same NilAssemblerContext/BadAssemblerContextType failures, split by
-	// which half of the exchange was discarded. A discarded response leaves a
-	// witness with no response half; a discarded request produces no witness
-	// at all, and its eventual response is later dropped by the rate limiter
-	// with nothing to match against -- see ResponsesDroppedNoMatchingRequest.
-	DiscardedRequests  uint64
-	DiscardedResponses uint64
-	DiscardedOther     uint64
+	ZeroValuePacketTimestamp    uint64
+	LastPacketBeforeFirstPacket uint64
+	ReassemblyGapFlushed        uint64
 
 	// A response we parsed successfully and then discarded because its
 	// pairing key -- derived from TCP ack/seq numbers -- did not match any
@@ -270,24 +258,6 @@ func (s *Stats) AddPcapPacketsIfDropped(n uint64) {
 	atomic.AddUint64(&s.PcapPacketsIfDropped, n)
 }
 
-func (s *Stats) IncrNilAssemblerContext() {
-	if s == nil {
-		return
-	}
-	atomic.AddUint64(&s.NilAssemblerContext, 1)
-}
-func (s *Stats) IncrBadAssemblerContextType() {
-	if s == nil {
-		return
-	}
-	atomic.AddUint64(&s.BadAssemblerContextType, 1)
-}
-func (s *Stats) IncrNilAssemblerContextAfterParse() {
-	if s == nil {
-		return
-	}
-	atomic.AddUint64(&s.NilAssemblerContextAfterParse, 1)
-}
 func (s *Stats) IncrZeroValuePacketTimestamp() {
 	if s == nil {
 		return
@@ -305,25 +275,6 @@ func (s *Stats) AddReassemblyGapFlushed(n uint64) {
 		return
 	}
 	atomic.AddUint64(&s.ReassemblyGapFlushed, n)
-}
-
-func (s *Stats) IncrDiscardedRequests() {
-	if s == nil {
-		return
-	}
-	atomic.AddUint64(&s.DiscardedRequests, 1)
-}
-func (s *Stats) IncrDiscardedResponses() {
-	if s == nil {
-		return
-	}
-	atomic.AddUint64(&s.DiscardedResponses, 1)
-}
-func (s *Stats) IncrDiscardedOther() {
-	if s == nil {
-		return
-	}
-	atomic.AddUint64(&s.DiscardedOther, 1)
 }
 
 func (s *Stats) IncrRequestsFiltered() {
@@ -665,10 +616,7 @@ func (s *Stats) IncrPNTDropped(kind PNTKind) {
 type Snapshot struct {
 	PcapPacketsReceived, PcapPacketsDropped, PcapPacketsIfDropped uint64
 
-	NilAssemblerContext, BadAssemblerContextType, NilAssemblerContextAfterParse,
 	ZeroValuePacketTimestamp, LastPacketBeforeFirstPacket, ReassemblyGapFlushed uint64
-
-	DiscardedRequests, DiscardedResponses, DiscardedOther uint64
 
 	RequestsFiltered, ResponsesFiltered               uint64
 	RequestsSampledOut, ResponsesSampledOut           uint64
@@ -720,16 +668,9 @@ func (s *Stats) Snapshot() Snapshot {
 		PcapPacketsDropped:   atomic.LoadUint64(&s.PcapPacketsDropped),
 		PcapPacketsIfDropped: atomic.LoadUint64(&s.PcapPacketsIfDropped),
 
-		NilAssemblerContext:           atomic.LoadUint64(&s.NilAssemblerContext),
-		BadAssemblerContextType:       atomic.LoadUint64(&s.BadAssemblerContextType),
-		NilAssemblerContextAfterParse: atomic.LoadUint64(&s.NilAssemblerContextAfterParse),
-		ZeroValuePacketTimestamp:      atomic.LoadUint64(&s.ZeroValuePacketTimestamp),
-		LastPacketBeforeFirstPacket:   atomic.LoadUint64(&s.LastPacketBeforeFirstPacket),
-		ReassemblyGapFlushed:          atomic.LoadUint64(&s.ReassemblyGapFlushed),
-
-		DiscardedRequests:  atomic.LoadUint64(&s.DiscardedRequests),
-		DiscardedResponses: atomic.LoadUint64(&s.DiscardedResponses),
-		DiscardedOther:     atomic.LoadUint64(&s.DiscardedOther),
+		ZeroValuePacketTimestamp:    atomic.LoadUint64(&s.ZeroValuePacketTimestamp),
+		LastPacketBeforeFirstPacket: atomic.LoadUint64(&s.LastPacketBeforeFirstPacket),
+		ReassemblyGapFlushed:        atomic.LoadUint64(&s.ReassemblyGapFlushed),
 
 		RequestsFiltered:         atomic.LoadUint64(&s.RequestsFiltered),
 		ResponsesFiltered:        atomic.LoadUint64(&s.ResponsesFiltered),
