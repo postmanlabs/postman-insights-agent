@@ -153,9 +153,8 @@ func NewNodeCollector(cfg NodeCollectorConfig) (*NodeCollector, error) {
 	}
 
 	l, err := loader.Load(loader.Config{
-		MaxCaptureBytes:           cfg.MaxCaptureBytes,
-		EnableJava:                cfg.EnableJava,
-		EnforceJavaNetnsAllowlist: true,
+		MaxCaptureBytes: cfg.MaxCaptureBytes,
+		EnableJava:      cfg.EnableJava,
 	})
 	if err != nil {
 		return nil, err
