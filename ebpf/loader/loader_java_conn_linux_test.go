@@ -66,10 +66,9 @@ func hasTrampolines(t *testing.T) bool {
 
 func testJavaConnAddresses(t *testing.T, kprobe bool) {
 	l, err := Load(Config{
-		MaxCaptureBytes:           64,
-		EnableJava:                true,
-		EnforceJavaNetnsAllowlist: true,
-		javaReadHookKprobe:        kprobe,
+		MaxCaptureBytes:    64,
+		EnableJava:         true,
+		javaReadHookKprobe: kprobe,
 	})
 	if err != nil {
 		t.Fatalf("Load: %v", err)

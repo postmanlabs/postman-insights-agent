@@ -36,9 +36,8 @@ func TestJavaTLSFrames(t *testing.T) {
 
 	const captureCap = 64
 	l, err := Load(Config{
-		MaxCaptureBytes:           captureCap,
-		EnableJava:                true,
-		EnforceJavaNetnsAllowlist: true,
+		MaxCaptureBytes: captureCap,
+		EnableJava:      true,
 	})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -416,10 +415,9 @@ func TestJavaTLSNoAppendRejected(t *testing.T) {
 		t.Skip("requires root (CAP_BPF + CAP_PERFMON)")
 	}
 	l, err := Load(Config{
-		MaxCaptureBytes:           64,
-		EnableJava:                true,
-		EnforceJavaNetnsAllowlist: true,
-		javaNoAppendRejected:      true,
+		MaxCaptureBytes:      64,
+		EnableJava:           true,
+		javaNoAppendRejected: true,
 	})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
