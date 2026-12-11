@@ -1,6 +1,7 @@
 package events
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -87,6 +88,14 @@ type Adapter struct {
 	MessagesEmitted uint64
 	FlowsDropped    uint64
 
+	// H2FlowsDropped counts flows the HTTP/2 decoder gave up on: a budget
+	// exceeded or a recovered panic. Also counted in FlowsDropped.
+	H2FlowsDropped uint64
+
+	// H2DecoderPanics counts recovered HTTP/2 decoder panics. Also counted in
+	// FlowsDropped and H2FlowsDropped.
+	H2DecoderPanics uint64
+
 	// H2HPACKDesyncs counts HTTP/2 connections whose HPACK context went
 	// irrecoverably desynced (mid-connection attach) and were therefore
 	// dropped. Counted once per flow. Surfaced in ebpf-stats to quantify how
@@ -115,6 +124,8 @@ type Stats struct {
 	MessagesEmitted uint64
 	FlowsDropped    uint64
 	H2HPACKDesyncs  uint64
+	H2FlowsDropped  uint64
+	H2DecoderPanics uint64
 	// EventsFed and BytesFed count the OpenSSL data events fed to the adapter
 	// and their captured bytes, JavaEventsFed the Java data events.
 	EventsFed     uint64
@@ -316,10 +327,7 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 	// feed() may wait indefinitely for 9+length bytes or misalign on the next
 	// frame and corrupt the rest of the connection's decode.
 	if st.h2 != nil {
-		for _, pnt := range st.h2.feed(ev.Bytes(), ev.Time(monoEpoch), st.ifaceTag) {
-			a.emitH2PNT(key, st, pnt)
-		}
-		a.accountH2Desync(st)
+		a.feedH2(key, st, ev, monoEpoch)
 		return
 	}
 
@@ -335,10 +343,7 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 		// (this branch is only hit the first time, or after a GC reset) — see the
 		// preface handling in feed().
 		st.h2 = newH2State(st.conn)
-		for _, pnt := range st.h2.feed(ev.Bytes(), ev.Time(monoEpoch), st.ifaceTag) {
-			a.emitH2PNT(key, st, pnt)
-		}
-		a.accountH2Desync(st)
+		a.feedH2(key, st, ev, monoEpoch)
 		return
 	}
 
@@ -464,6 +469,47 @@ func (a *Adapter) emitH2PNT(key FlowKey, st *flowState, pnt akinet.ParsedNetwork
 	pnt.Direction = directionForPair(pnt.Content, key.Direction)
 	a.Out <- pnt
 	a.MessagesEmitted++
+}
+
+// feedH2 feeds one event to the flow's HTTP/2 decoder and drops the flow if
+// the decoder hit a budget or panicked. Caller holds a.mu.
+func (a *Adapter) feedH2(key FlowKey, st *flowState, ev *SSLEvent, monoEpoch time.Time) {
+	for _, pnt := range st.h2.feed(ev.Bytes(), ev.Time(monoEpoch), st.ifaceTag) {
+		a.emitH2PNT(key, st, pnt)
+	}
+	if ids, epoch := st.h2.takeResets(); len(ids) > 0 {
+		a.resetPeerH2Streams(key, ids, epoch)
+	}
+	a.accountH2Desync(st)
+	if err := st.h2.BudgetErr(); err != nil && !st.dropped {
+		var panicErr h2DecoderPanic
+		if errors.As(err, &panicErr) {
+			a.H2DecoderPanics++
+			// Only the first panic per adapter logs its stack, so a repeatable panic can't flood the customer's logs; the counter carries the rest.
+			if a.H2DecoderPanics == 1 {
+				printer.Stderr.Warningf("ebpf: HTTP/2 decoder panic in pid %d, SSL ctx %#x, direction %d: %v\n%s",
+					key.PID, key.SSLCtx, key.Direction, err, panicErr.stack)
+			}
+		}
+		a.dropFlow(key, st)
+		a.H2FlowsDropped++
+		st.h2 = nil
+	}
+}
+
+// resetPeerH2Streams propagates RST_STREAM to the opposite direction's
+// decoder: a reset ends the stream for both peers, so without this the peer's
+// entry would linger until evicted. Caller holds a.mu.
+func (a *Adapter) resetPeerH2Streams(key FlowKey, ids []uint32, epoch uint64) {
+	dir := DirIngress
+	if key.Direction == DirIngress {
+		dir = DirEgress
+	}
+	peer := a.flows[FlowKey{PID: key.PID, SSLCtx: key.SSLCtx, Direction: dir}]
+	if peer == nil || peer.dropped || peer.h2 == nil {
+		return
+	}
+	peer.h2.resetStreams(ids, epoch)
 }
 
 // accountH2Desync increments the H2HPACKDesyncs telemetry counter the first
@@ -684,6 +730,8 @@ func (a *Adapter) Stats() Stats {
 		MessagesEmitted: a.MessagesEmitted,
 		FlowsDropped:    a.FlowsDropped,
 		H2HPACKDesyncs:  a.H2HPACKDesyncs,
+		H2FlowsDropped:  a.H2FlowsDropped,
+		H2DecoderPanics: a.H2DecoderPanics,
 		EventsFed:       a.eventsFed,
 		BytesFed:        a.bytesFed,
 		JavaEventsFed:   a.javaEventsFed,
