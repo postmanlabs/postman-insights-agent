@@ -46,7 +46,10 @@ type fakeScatterGather struct {
 	saved, data memview.MemView
 	keepFrom    int
 	isEnd       bool
-	nilContext  bool
+
+	// Capture time of every byte in this call, saved bytes included; testTime
+	// if zero.
+	ts time.Time
 }
 
 func (sg fakeScatterGather) Lengths() (int, int) {
@@ -64,13 +67,13 @@ func (sg *fakeScatterGather) KeepFrom(k int) {
 }
 
 func (sg fakeScatterGather) CaptureInfo(offset int) gopacket.CaptureInfo {
+	if !sg.ts.IsZero() {
+		return gopacket.CaptureInfo{Timestamp: sg.ts}
+	}
 	return gopacket.CaptureInfo{Timestamp: testTime}
 }
 
 func (sg fakeScatterGather) AssemblerContext(offset int) reassembly.AssemblerContext {
-	if sg.nilContext {
-		return nil
-	}
 	return &assemblerCtxWithSeq{ci: sg.CaptureInfo(offset)}
 }
 
@@ -90,8 +93,8 @@ func (c chanSink) Enqueue(t akinet.ParsedNetworkTraffic) {
 	c <- t
 }
 
-func newTestTCPFlow(out chan akinet.ParsedNetworkTraffic, fs akinet.TCPParserFactorySelector, stats *capturestats.Stats, telemetryCountReporter func(string, uint64)) *tcpFlow {
-	s := newTCPStream(&fakeClock{testTime}, dummyNetFlow, chanSink(out), fs, stats, false, nil, telemetryCountReporter, "")
+func newTestTCPFlow(out chan akinet.ParsedNetworkTraffic, fs akinet.TCPParserFactorySelector, stats *capturestats.Stats) *tcpFlow {
+	s := newTCPStream(&fakeClock{testTime}, dummyNetFlow, chanSink(out), fs, stats, false, nil, "")
 	s.bidiID = dummyBidiID
 	return newTCPFlow(s, dummyNetFlow, dummyTCPPacketFlow, nil)
 }
@@ -110,7 +113,7 @@ func runTCPFlowTestCase(c tcpFlowTestCase) error {
 		princeParserFactory{},
 		pineappleParserFactory{},
 	})
-	f := newTestTCPFlow(out, fs, capturestats.New(), nil)
+	f := newTestTCPFlow(out, fs, capturestats.New())
 
 	for i, input := range c.inputs {
 		sg.data = memview.New([]byte(input))
@@ -244,7 +247,7 @@ func TestTCPFlow(t *testing.T) {
 func TestTCPFlowFlushAfterGapParsesAllQueuedMessages(t *testing.T) {
 	out := make(chan akinet.ParsedNetworkTraffic, 100)
 	fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{princeParserFactory{}})
-	streamFactory := newTCPStreamFactory(&fakeClock{testTime}, chanSink(out), fs, capturestats.New(), false, nil, nil, "", false)
+	streamFactory := newTCPStreamFactory(&fakeClock{testTime}, chanSink(out), fs, capturestats.New(), false, nil, "", false)
 	assembler := reassembly.NewAssembler(reassembly.NewStreamPool(streamFactory))
 
 	ts := testTime
@@ -324,7 +327,7 @@ func TestTCPFlowParseFailureMidCall(t *testing.T) {
 		failParserFactory{},
 		princeParserFactory{},
 	})
-	f := newTestTCPFlow(out, fs, capturestats.New(), nil)
+	f := newTestTCPFlow(out, fs, capturestats.New())
 
 	const rest = failProtoHeader + "bad^prince|three|prince|four|"
 	sg := &fakeScatterGather{
@@ -347,77 +350,72 @@ func TestTCPFlowParseFailureMidCall(t *testing.T) {
 	}
 }
 
-func TestTCPFlowReportsDiscardedResponse(t *testing.T) {
-	pool, err := buffer_pool.MakeBufferPool(1024*1024, 4*1024)
-	if err != nil {
-		t.Fatalf("creating buffer pool: %v", err)
-	}
-
-	stats := capturestats.New()
-	var reported string
+// A message spread over several calls is timed from the capture time of its
+// first byte to that of its last, not of the call that started it.
+func TestTCPFlowMessageTimesSpanCalls(t *testing.T) {
 	out := make(chan akinet.ParsedNetworkTraffic, 10)
-	fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{
-		akihttp.NewHTTPResponseParserFactory(pool),
-	})
-	f := newTestTCPFlow(out, fs, stats, func(event string, _ uint64) {
-		reported = event
-	})
-	sg := &fakeScatterGather{
-		data:       memview.New([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")),
-		isEnd:      true,
-		nilContext: true,
+	fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{princeParserFactory{}})
+	f := newTestTCPFlow(out, fs, capturestats.New())
+
+	start := testTime.Add(time.Second)
+	end := start.Add(3 * time.Second)
+	sg := &fakeScatterGather{}
+	for i, input := range []string{"prince|br", "ea", "d!|"} {
+		sg.data = memview.New([]byte(input))
+		sg.ts = start.Add(time.Duration(i) * 1500 * time.Millisecond)
+		f.reassembled(sg)
 	}
 
-	f.reassembled(sg)
-
-	if got := stats.Snapshot().DiscardedResponses; got != 1 {
-		t.Fatalf("expected one discarded response, got %d", got)
+	if len(out) != 1 {
+		t.Fatalf("expected exactly one PNT, got %d", len(out))
 	}
-	if reported != "pcap_parser_discarded_response" {
-		t.Fatalf("expected parser discard telemetry, got %q", reported)
+	pnt := <-out
+	if pnt.Content != akinet.AkitaPrince("bread!") {
+		t.Fatalf("content = %v, want bread!", pnt.Content)
+	}
+	if !pnt.ObservationTime.Equal(start) || !pnt.FinalPacketTime.Equal(end) {
+		t.Errorf("times = [%v, %v], want [%v, %v]", pnt.ObservationTime, pnt.FinalPacketTime, start, end)
 	}
 }
 
-func TestTCPFlowReportsDiscardedRequest(t *testing.T) {
-	pool, err := buffer_pool.MakeBufferPool(1024*1024, 4*1024)
-	if err != nil {
-		t.Fatalf("creating buffer pool: %v", err)
-	}
-
-	stats := capturestats.New()
-	var reported string
+// Bytes still waiting for a parser to be chosen when the flow ends are reported
+// as dropped at the time they were captured.
+func TestTCPFlowUnparsedBytesAtCloseKeepCaptureTime(t *testing.T) {
 	out := make(chan akinet.ParsedNetworkTraffic, 10)
-	fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{
-		akihttp.NewHTTPRequestParserFactory(pool),
-	})
-	f := newTestTCPFlow(out, fs, stats, func(event string, _ uint64) {
-		reported = event
-	})
-	sg := &fakeScatterGather{
-		data:       memview.New([]byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")),
-		isEnd:      true,
-		nilContext: true,
-	}
+	fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{princeParserFactory{}})
+	f := newTestTCPFlow(out, fs, capturestats.New())
 
+	// Too short for the prince factory to decide, so it asks for more data.
+	captured := testTime.Add(time.Second)
+	sg := &fakeScatterGather{data: memview.New([]byte("pr")), ts: captured, keepFrom: -1}
 	f.reassembled(sg)
-
-	if got := stats.Snapshot().DiscardedRequests; got != 1 {
-		t.Fatalf("expected one discarded request, got %d", got)
+	if sg.keepFrom != 0 {
+		t.Fatalf("keepFrom = %d, want 0", sg.keepFrom)
 	}
-	if reported != "pcap_parser_discarded_request" {
-		t.Fatalf("expected parser discard telemetry, got %q", reported)
+	f.reassemblyComplete()
+
+	if len(out) != 1 {
+		t.Fatalf("expected exactly one PNT, got %d", len(out))
+	}
+	pnt := <-out
+	if pnt.Content != akinet.DroppedBytes(2) {
+		t.Fatalf("content = %v, want 2 dropped bytes", pnt.Content)
+	}
+	if !pnt.ObservationTime.Equal(captured) || !pnt.FinalPacketTime.Equal(captured) {
+		t.Errorf("times = [%v, %v], want both %v", pnt.ObservationTime, pnt.FinalPacketTime, captured)
 	}
 }
 
 // When the connection closes before the whole response body arrives, the
 // response must still be emitted, carrying every body byte seen so far, and
-// nothing may be reported as dropped.
+// nothing may be reported as dropped. It ends with the last data seen.
 func TestTCPFlowConnectionClosedMidResponse(t *testing.T) {
 	const header = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n"
 
 	testCases := []struct {
 		name   string
-		inputs []string // The last one is delivered with isEnd set.
+		inputs []string // The last one is delivered with isEnd set, unless noEnd.
+		noEnd  bool     // The flow ends with reassemblyComplete alone.
 	}{
 		{
 			name:   "close arrives with the last data",
@@ -426,6 +424,11 @@ func TestTCPFlowConnectionClosedMidResponse(t *testing.T) {
 		{
 			name:   "close arrives after the last data",
 			inputs: []string{header + "hello", " wor", ""},
+		},
+		{
+			name:   "flow completes without a close",
+			inputs: []string{header + "hello", " wor"},
+			noEnd:  true,
 		},
 	}
 
@@ -440,12 +443,16 @@ func TestTCPFlowConnectionClosedMidResponse(t *testing.T) {
 			fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{
 				akihttp.NewHTTPResponseParserFactory(pool),
 			})
-			f := newTestTCPFlow(out, fs, capturestats.New(), nil)
+			f := newTestTCPFlow(out, fs, capturestats.New())
 
+			// One second per call. "hello" and " wor" are the first two calls.
+			start := testTime.Add(time.Second)
+			end := start.Add(time.Second)
 			sg := &fakeScatterGather{}
 			for i, input := range c.inputs {
 				sg.data = memview.New([]byte(input))
-				sg.isEnd = i == len(c.inputs)-1
+				sg.isEnd = !c.noEnd && i == len(c.inputs)-1
+				sg.ts = start.Add(time.Duration(i) * time.Second)
 				f.reassembled(sg)
 			}
 			f.reassemblyComplete()
@@ -453,7 +460,11 @@ func TestTCPFlowConnectionClosedMidResponse(t *testing.T) {
 			if len(out) != 1 {
 				t.Fatalf("expected exactly one PNT, got %d", len(out))
 			}
-			resp, ok := (<-out).Content.(akinet.HTTPResponse)
+			pnt := <-out
+			if !pnt.ObservationTime.Equal(start) || !pnt.FinalPacketTime.Equal(end) {
+				t.Errorf("times = [%v, %v], want [%v, %v]", pnt.ObservationTime, pnt.FinalPacketTime, start, end)
+			}
+			resp, ok := pnt.Content.(akinet.HTTPResponse)
 			if !ok {
 				t.Fatal("expected an HTTP response")
 			}
@@ -606,7 +617,7 @@ type connReportHarness struct {
 func newConnReportHarness(t *testing.T, trackMetadata bool) *connReportHarness {
 	out := make(chan akinet.ParsedNetworkTraffic, 100)
 	fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{princeParserFactory{}})
-	streamFactory := newTCPStreamFactory(&fakeClock{testTime}, chanSink(out), fs, capturestats.New(), false, nil, nil, "eth0", trackMetadata)
+	streamFactory := newTCPStreamFactory(&fakeClock{testTime}, chanSink(out), fs, capturestats.New(), false, nil, "eth0", trackMetadata)
 	return &connReportHarness{
 		t:         t,
 		out:       out,
