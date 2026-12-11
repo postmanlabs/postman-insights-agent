@@ -99,7 +99,7 @@ func LogCaptureDiagnostics(clientID, podName, serviceID string, stats *capturest
 	printer.Stderr.Infof(
 		"Capture diagnostics: client=%s pod=%s service=%s "+
 			"kernel[recv=%d drop=%d ifdrop=%d] "+
-			"parse[nil_ctx=%d bad_ctx=%d nil_ctx_after=%d zero_ts=%d ts_inverted=%d reassembly_gap_flushed=%d] "+
+			"parse[nil_ctx=%d bad_ctx=%d nil_ctx_after=%d zero_ts=%d ts_inverted=%d reassembly_gap_flushed=%d tcp_hole_skipped=%d] "+
 			"discarded[req=%d resp=%d other=%d] "+
 			"chain[filtered_req=%d filtered_resp=%d sampled_out_req=%d sampled_out_resp=%d "+
 			"outbound_req=%d outbound_resp=%d resp_no_request=%d] "+
@@ -130,13 +130,16 @@ func LogCaptureDiagnostics(clientID, podName, serviceID string, stats *capturest
 		// message rather than parsing it. reassembly_gap_flushed counts TCP
 		// streams the reassembler force-flushed because a sequence-number gap
 		// sat unfilled past its timeout -- usually the downstream consequence
-		// of a kernel packet drop.
+		// of a kernel packet drop. tcp_hole_skipped counts the deliveries that
+		// actually jumped a hole, from either that timeout or a full
+		// reassembly buffer, each one cutting short the message in flight.
 		snap.NilAssemblerContext,
 		snap.BadAssemblerContextType,
 		snap.NilAssemblerContextAfterParse,
 		snap.ZeroValuePacketTimestamp,
 		snap.LastPacketBeforeFirstPacket,
 		snap.ReassemblyGapFlushed,
+		snap.TCPHoleSkipped,
 
 		// The same nil_ctx/bad_ctx failures, but split by which half we threw
 		// away. This is the pair to read for the "response starts in a later

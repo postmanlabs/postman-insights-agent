@@ -47,6 +47,7 @@ type fakeScatterGather struct {
 	keepFrom    int
 	isEnd       bool
 	nilContext  bool
+	skip        int
 }
 
 func (sg fakeScatterGather) Lengths() (int, int) {
@@ -75,7 +76,7 @@ func (sg fakeScatterGather) AssemblerContext(offset int) reassembly.AssemblerCon
 }
 
 func (sg fakeScatterGather) Info() (direction reassembly.TCPFlowDirection, start bool, end bool, skip int) {
-	return reassembly.TCPFlowDirection(false), false, sg.isEnd, 0
+	return reassembly.TCPFlowDirection(false), false, sg.isEnd, sg.skip
 }
 
 func (sg fakeScatterGather) Stats() reassembly.TCPAssemblyStats {
@@ -129,7 +130,7 @@ func runTCPFlowTestCase(c tcpFlowTestCase) error {
 		}
 		sg.data.Clear()
 	}
-	f.reassemblyComplete()
+	f.flushInProgress()
 
 	if len(c.expected) == 0 && len(out) > 0 {
 		return fmt.Errorf("[%s] expected no results, got %d, input=%s", c.name, len(out), c.inputs)
@@ -448,7 +449,7 @@ func TestTCPFlowConnectionClosedMidResponse(t *testing.T) {
 				sg.isEnd = i == len(c.inputs)-1
 				f.reassembled(sg)
 			}
-			f.reassemblyComplete()
+			f.flushInProgress()
 
 			if len(out) != 1 {
 				t.Fatalf("expected exactly one PNT, got %d", len(out))
@@ -464,6 +465,66 @@ func TestTCPFlowConnectionClosedMidResponse(t *testing.T) {
 				t.Errorf("body = %q, want %q", got, "hello wor")
 			}
 		})
+	}
+}
+
+// When the assembler gives up on a hole, the bytes it delivers next belong
+// to some later point in the stream. The message that was in flight must be
+// finished with what it had, not fed those bytes: otherwise the 200 below
+// would swallow the 404 as more of its body.
+func TestTCPFlowHoleFlushesMessageInProgress(t *testing.T) {
+	pool, err := buffer_pool.MakeBufferPool(1024*1024, 4*1024)
+	if err != nil {
+		t.Fatalf("creating buffer pool: %v", err)
+	}
+
+	stats := capturestats.New()
+	out := make(chan akinet.ParsedNetworkTraffic, 10)
+	fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{
+		akihttp.NewHTTPResponseParserFactory(pool),
+	})
+	f := newTestTCPFlow(out, fs, stats, nil)
+
+	sg := &fakeScatterGather{
+		data: memview.New([]byte("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhello")),
+	}
+	f.reassembled(sg)
+	if len(out) != 0 {
+		t.Fatalf("expected the 200 to still be in progress, got %d PNTs", len(out))
+	}
+
+	// The rest of the 200's body was lost. As the real assembler does, the
+	// delivery after the hole carries no saved bytes.
+	sg = &fakeScatterGather{
+		data: memview.New([]byte("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")),
+		skip: 95,
+	}
+	f.reassembled(sg)
+
+	if got := stats.Snapshot().TCPHoleSkipped; got != 1 {
+		t.Errorf("TCPHoleSkipped = %d, want 1", got)
+	}
+	if len(out) != 2 {
+		t.Fatalf("expected exactly two PNTs, got %d", len(out))
+	}
+	expected := []struct {
+		status int
+		body   string
+	}{
+		{200, "hello"},
+		{404, ""},
+	}
+	for _, e := range expected {
+		resp, ok := (<-out).Content.(akinet.HTTPResponse)
+		if !ok {
+			t.Fatalf("expected an HTTP %d response", e.status)
+		}
+		if resp.StatusCode != e.status {
+			t.Errorf("status code = %d, want %d", resp.StatusCode, e.status)
+		}
+		if got := resp.Body.String(); got != e.body {
+			t.Errorf("%d body = %q, want %q", e.status, got, e.body)
+		}
 	}
 }
 

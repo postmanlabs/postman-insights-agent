@@ -42,12 +42,17 @@ type Stats struct {
 	// ReassemblyGapFlushed counts TCP streams force-flushed because an
 	// expected-but-missing segment sat unfilled past the reassembler's
 	// timeout -- usually the downstream consequence of a kernel packet drop.
+	// TCPHoleSkipped counts reassembled deliveries that skipped over missing
+	// bytes, whether the reassembler gave up on the hole because of the flush
+	// timeout or because its page buffer filled up; any message in flight at
+	// the hole is cut short.
 	NilAssemblerContext           uint64
 	BadAssemblerContextType       uint64
 	NilAssemblerContextAfterParse uint64
 	ZeroValuePacketTimestamp      uint64
 	LastPacketBeforeFirstPacket   uint64
 	ReassemblyGapFlushed          uint64
+	TCPHoleSkipped                uint64
 
 	// The same NilAssemblerContext/BadAssemblerContextType failures, split by
 	// which half of the exchange was discarded. A discarded response leaves a
@@ -305,6 +310,12 @@ func (s *Stats) AddReassemblyGapFlushed(n uint64) {
 		return
 	}
 	atomic.AddUint64(&s.ReassemblyGapFlushed, n)
+}
+func (s *Stats) IncrTCPHoleSkipped() {
+	if s == nil {
+		return
+	}
+	atomic.AddUint64(&s.TCPHoleSkipped, 1)
 }
 
 func (s *Stats) IncrDiscardedRequests() {
@@ -666,7 +677,8 @@ type Snapshot struct {
 	PcapPacketsReceived, PcapPacketsDropped, PcapPacketsIfDropped uint64
 
 	NilAssemblerContext, BadAssemblerContextType, NilAssemblerContextAfterParse,
-	ZeroValuePacketTimestamp, LastPacketBeforeFirstPacket, ReassemblyGapFlushed uint64
+	ZeroValuePacketTimestamp, LastPacketBeforeFirstPacket, ReassemblyGapFlushed,
+	TCPHoleSkipped uint64
 
 	DiscardedRequests, DiscardedResponses, DiscardedOther uint64
 
@@ -726,6 +738,7 @@ func (s *Stats) Snapshot() Snapshot {
 		ZeroValuePacketTimestamp:      atomic.LoadUint64(&s.ZeroValuePacketTimestamp),
 		LastPacketBeforeFirstPacket:   atomic.LoadUint64(&s.LastPacketBeforeFirstPacket),
 		ReassemblyGapFlushed:          atomic.LoadUint64(&s.ReassemblyGapFlushed),
+		TCPHoleSkipped:                atomic.LoadUint64(&s.TCPHoleSkipped),
 
 		DiscardedRequests:  atomic.LoadUint64(&s.DiscardedRequests),
 		DiscardedResponses: atomic.LoadUint64(&s.DiscardedResponses),
