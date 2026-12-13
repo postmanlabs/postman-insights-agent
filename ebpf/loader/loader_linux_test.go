@@ -49,6 +49,9 @@ func TestLoadLibssl(t *testing.T) {
 	if r, ret := l.SSLReadExProgs(); r == nil || ret == nil {
 		t.Fatal("SSLReadExProgs returned nil program(s)")
 	}
+	if l.SSLNewProg() == nil {
+		t.Fatal("SSLNewProg returned nil")
+	}
 	if w, ret := l.SSLWriteExProgs(); w == nil || ret == nil {
 		t.Fatal("SSLWriteExProgs returned nil program(s)")
 	}
