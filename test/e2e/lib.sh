@@ -18,7 +18,8 @@
 #                             call and never change the current context.
 #   INSIGHTS_CLUSTER_NAME     the cluster name the agent reports, under which
 #                             the services appear in Postman; default
-#                             pia-kind-test on kind, required elsewhere.
+#                             pia-kind-test-<UTC date> on kind (see
+#                             use_cluster), required elsewhere.
 #   AGENT_IMAGE, and each     the image refs to deploy. On kind the scripts
 #   script's service images   build them under these refs and load them into
 #   (JAVA_IMAGE, ...)         the cluster (--skip-build reuses the loaded
@@ -121,7 +122,11 @@ use_cluster() {
     kind_keeping_context create cluster --name "$KIND_CLUSTER" --config "$REPO_ROOT/test/e2e/kind/cluster.yaml"
   fi
   if [[ -n "$KIND_CLUSTER" ]]; then
-    INSIGHTS_CLUSTER_NAME="${INSIGHTS_CLUSTER_NAME:-pia-kind-test}"
+    # A new name each UTC day: in discovery mode the backend stops capturing a
+    # service a day after it first saw it (24 hours by default), until it is
+    # onboarded in Postman, so a fixed name would fail every run after the
+    # first day.
+    INSIGHTS_CLUSTER_NAME="${INSIGHTS_CLUSTER_NAME:-pia-kind-test-$(date -u +%Y%m%d)}"
   elif [[ -z "${INSIGHTS_CLUSTER_NAME:-}" ]]; then
     echo "ERROR: INSIGHTS_CLUSTER_NAME must be set outside kind: the cluster name the services appear under in Postman." >&2
     exit 1
@@ -406,12 +411,18 @@ check_at_least() {
   fi
   echo "  FAIL  ${svc}: ${field}=${got:-none}, want at least ${want}"
   fail=1
-  # In discovery mode the backend stops a service's capture once its
-  # discovery period ends, until it is onboarded in Postman.
-  if grep -q "Discovery traffic TTL expired for service \"${NS}/${svc}\"" <<<"$LOGS"; then
+  explain_discovery_ttl "$svc" "$LOGS"
+}
+
+# Prints why a service is not captured when the agent's log, the second
+# argument, says its discovery period ended: in discovery mode the backend
+# stops a service's capture then, until it is onboarded in Postman.
+explain_discovery_ttl() {
+  local svc=$1 logs=$2
+  if grep -q "Discovery traffic TTL expired for service \"${NS}/${svc}\"" <<<"$logs"; then
     echo "        the agent stopped capturing ${NS}/${svc}: its discovery period ended."
     echo "        Onboard the service in Postman (POSTMAN_ENV=${POSTMAN_ENV}, cluster ${INSIGHTS_CLUSTER_NAME}),"
-    echo "        or delete it there, then rerun."
+    echo "        delete it there, or rerun with another INSIGHTS_CLUSTER_NAME."
   fi
 }
 
