@@ -6,6 +6,7 @@ import (
 	"github.com/postmanlabs/postman-insights-agent/cmd/internal/kube/daemonset"
 	"github.com/postmanlabs/postman-insights-agent/ebpf"
 	"github.com/postmanlabs/postman-insights-agent/printer"
+	"github.com/postmanlabs/postman-insights-agent/util"
 	"github.com/spf13/cobra"
 )
 
@@ -74,7 +75,7 @@ func init() {
 		&reproMode,
 		"repro-mode",
 		false,
-		"Enable Repro Mode to capture request and response payloads for debugging.",
+		"Enable repro mode to send the request and response payloads of error (4xx and 5xx) responses to Postman, after redaction. See "+util.ReproModeDocsURL,
 	)
 
 	// Discovery mode flags

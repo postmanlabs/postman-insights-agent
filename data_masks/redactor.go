@@ -155,7 +155,7 @@ func (o *Redactor) ZeroAllPrimitives(m *pb.Method) {
 // hold at least a read lock on muUserConfig.
 func (o *Redactor) redactFieldsNamed(fieldName string) bool {
 	// Determine whether to redact based on default rules.
-	if o.SensitiveDataKeys.Contains(strings.ToLower(fieldName)) {
+	if o.SensitiveDataKeys.Contains(normalizeFieldName(fieldName)) {
 		return true
 	}
 
