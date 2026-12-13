@@ -99,6 +99,21 @@ func TestKeyMatching_ResponseBodies(t *testing.T) {
 	}
 }
 
+// The request's Authorization header is always redacted as auth data; in a
+// response it is an ordinary header, and an echoed request can carry it in the
+// body. The default key covers both.
+func TestKeyMatching_AuthorizationInResponse(t *testing.T) {
+	redactor := newKeyMatchingRedactor(t, nil)
+
+	response := errorResponse("application/json", `{"error":"bad request","authorization":"Token opq-AUTH-2222"}`)
+	response.Header.Set("Authorization", "Token opq-AUTH-1111")
+
+	text := redactedText(t, redactor, response)
+	assert.NotContains(t, text, "opq-AUTH-1111")
+	assert.NotContains(t, text, "opq-AUTH-2222")
+	assert.Contains(t, text, "bad request")
+}
+
 func TestKeyMatching_HeadersAndQueryParameters(t *testing.T) {
 	redactor := newKeyMatchingRedactor(t, nil)
 

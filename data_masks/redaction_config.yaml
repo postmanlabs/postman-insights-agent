@@ -5,6 +5,7 @@ sensitive_keys:
 - auth
 - auth-key
 - authKey
+- authorization
 - clientSecret
 - clientToken
 - consumerSecret
