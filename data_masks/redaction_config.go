@@ -24,14 +24,29 @@ type redactionConfig struct {
 	SensitiveValueRegexes []string `yaml:"sensitive_value_regexes"`
 }
 
-func (c *redactionConfig) sanitizeConfigData() bool {
+// fieldNameSeparators are the characters that field-name matching ignores.
+var fieldNameSeparators = strings.NewReplacer("-", "", "_", "")
 
-	// Convert all the keys to lower case and remove duplicates
-	keys := sets.NewSet[string]()
-	for _, key := range c.SensitiveKeys {
-		keys.Insert(strings.ToLower(key))
+// normalizeFieldName returns the form in which field names are compared: lower
+// case, without '-' or '_'. So "access_token", "access-token", "accessToken"
+// and "ACCESS_TOKEN" are one name, whether they come from the default list, the
+// user's redaction settings or the captured traffic.
+func normalizeFieldName(name string) string {
+	return fieldNameSeparators.Replace(strings.ToLower(name))
+}
+
+// normalizedFieldNames returns the set of the given names, normalized.
+func normalizedFieldNames(names []string) sets.Set[string] {
+	result := sets.NewSet[string]()
+	for _, name := range names {
+		result.Insert(normalizeFieldName(name))
 	}
-	c.SensitiveKeys = keys.AsSlice()
+	return result
+}
+
+func (c *redactionConfig) sanitizeConfigData() bool {
+	// Normalize the keys, which also removes duplicates.
+	c.SensitiveKeys = normalizedFieldNames(c.SensitiveKeys).AsSlice()
 
 	return false
 }

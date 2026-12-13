@@ -13,6 +13,7 @@ sensitive_keys:
 - postman_sid
 - primarySecret
 - proxy-authorization
+- refresh_token
 - secondarySecret
 - secretKey
 - sessionToken

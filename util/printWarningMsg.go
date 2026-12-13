@@ -37,10 +37,16 @@ func PrintFlagsWarning(warningFlags map[string]string) {
 	fmt.Printf("\n")
 }
 
-const reproModeMessage = `Turning on the %s flag enables the Postman Insights Agent to send payload data to the Postman cloud.
+// ReproModeDocsURL is the Learning Center page on what repro mode sends and how
+// it is redacted.
+const ReproModeDocsURL = "https://learning.postman.com/docs/insights/data/repro-mode-security"
 
-The Postman Insights Agent will automatically redact values in a default list of sensitive fields, as well as any additionally specified fields.
-It is your reponsibility to ensure that any additional sensitive fields are appropriately redacted.
+const reproModeMessage = `With the %s flag, the Postman Insights Agent sends the request and response payloads of error (4xx and 5xx) responses to the Postman cloud.
+
+Before sending them, the agent redacts authorization and cookie headers, values that match known secret patterns, and fields named in its default list or in your project's redaction settings.
+Field names match ignoring case, '-' and '_'.
+Plain-text and truncated bodies are not redacted by field name, only by secret pattern.
+It is your responsibility to ensure that any additional sensitive fields are appropriately redacted.
 For more information, please see: %s.
 
 By enabling this flag you acknowledge that you have read this message and accompanying documentation, and that you both understand the risks and have appropriate permission to proceed.
@@ -49,5 +55,5 @@ By enabling this flag you acknowledge that you have read this message and accomp
 func PrintReproModeWarning(flag string) {
 	printer.Warningf(reproModeMessage,
 		printer.Color.Yellow(flag),
-		printer.Color.Blue("https://learning.postman.com/docs/insights/repro"))
+		printer.Color.Blue(ReproModeDocsURL))
 }
