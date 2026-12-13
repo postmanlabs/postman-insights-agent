@@ -2,7 +2,7 @@
 
 Practical reference for testing HTTPS capture of **Java**, **node-service** and **dotnet-service** in a cluster: by default the kind cluster `pia-https-test`, or any other through `KUBE_CONTEXT`.
 
-The DaemonSet runs `kube run --enable-https-capture` (libssl uprobes, and Java through the Java agent) and ships what it captures to the Postman backend `POSTMAN_ENV` names, under the cluster `INSIGHTS_CLUSTER_NAME` (`pia-kind-test` on kind).
+The DaemonSet runs `kube run --enable-https-capture` (libssl uprobes, and Java through the Java agent) and ships what it captures to the Postman backend `POSTMAN_ENV` names, under the cluster `INSIGHTS_CLUSTER_NAME` (`pia-kind-test-<UTC date>` on kind, a new one each day, since the backend stops capturing a discovered service a day after it first sees it, until it is onboarded).
 It does not log the requests themselves; its log shows what it attached to and, every 30 s, one `ebpf-stats: pod=<pod>` line per monitored pod, with the pod's own counters (`msgs` counts the HTTP messages captured for it), and one `ebpf-stats: node` line with what the node's pods share (the kernel's counters, `java_conn_*` among them):
 
 ```bash

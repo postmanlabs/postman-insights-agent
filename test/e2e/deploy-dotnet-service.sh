@@ -10,7 +10,7 @@
 # first with deploy-node-service.sh), it also calls /phase5b2/call-external,
 # whose outbound HTTPS call to node-service is captured on the dotnet side
 # too. Captures also appear in Postman Insights under the cluster
-# INSIGHTS_CLUSTER_NAME (pia-kind-test). For gRPC and requests from your
+# INSIGHTS_CLUSTER_NAME (see lib.sh). For gRPC and requests from your
 # machine, see test/e2e/SERVICE-TEST-GUIDE.md.
 #
 # Prerequisites: docker, kubectl, and kind for a kind cluster; a Postman
