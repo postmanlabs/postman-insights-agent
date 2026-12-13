@@ -108,8 +108,9 @@ func init() {
 		nil,
 		"Labels that exclude pods from capture (key=value pairs).",
 	)
-	// HTTPS capture flags — require the agent pod to have hostPID:true,
-	// CAP_BPF + CAP_PERFMON, and /host/proc + /sys/fs/bpf volume mounts.
+	// HTTPS capture flags - require the agent pod to have hostPID:true,
+	// CAP_BPF + CAP_PERFMON, and read-only /host/proc and /sys/kernel/debug
+	// volume mounts.
 	// See "Permissions" in docs/https-capture-design.md for the required pod spec.
 	runCmd.PersistentFlags().BoolVar(
 		&enableHTTPSCapture,

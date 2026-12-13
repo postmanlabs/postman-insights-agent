@@ -18,7 +18,6 @@
 #   CAP_BPF + CAP_PERFMON   - load and attach eBPF programs
 #   NET_RAW                 - pcap for HTTP
 #   /sys/kernel/debug        - tracepoint ID discovery (read-only)
-#   /sys/fs/bpf              - BPF map pinning (read-write)
 #   /host/proc               - root-namespace /proc for PID resolution
 #   /run/containerd/containerd.sock - CRI socket for namespace resolution
 #
@@ -81,7 +80,6 @@ spec:
       annotations:
         # Wiz rule 154c69a0-5907-4f3a-9108-6bd66f42c88b suppression:
         # /sys/kernel/debug is required for eBPF uprobe/tracepoint attachment (read-only).
-        # /sys/fs/bpf is required for BPF map pinning.
         # /proc (read-only, at /host/proc) is required to find the pods'
         # processes, network namespaces and TLS libraries.
         # These are architecturally necessary for eBPF-based HTTPS capture - every
@@ -139,7 +137,6 @@ spec:
             add: ["BPF", "PERFMON", "NET_RAW", "SYS_ADMIN"]
         volumeMounts:
         - { name: sys-kernel-debug, mountPath: /sys/kernel/debug, readOnly: true }
-        - { name: sys-fs-bpf,       mountPath: /sys/fs/bpf }
         # /host/proc: the node's /proc, as on a real cluster (see the volume).
         - { name: host-proc,        mountPath: /host/proc, readOnly: true }
         - { name: cri-sock,         mountPath: /run/containerd/containerd.sock }
@@ -150,9 +147,6 @@ spec:
       # and consistent with Cilium, Falco, and Datadog agent deployments.
       - name: sys-kernel-debug
         hostPath: { path: /sys/kernel/debug, type: Directory }
-      # /sys/fs/bpf - required for BPF map pinning across program reloads.
-      - name: sys-fs-bpf
-        hostPath: { path: /sys/fs/bpf,       type: Directory }
       - name: host-proc
         # The node's own /proc, as on a real cluster: the CRI reports
         # container PIDs in the node's PID namespace, and per-pod capture

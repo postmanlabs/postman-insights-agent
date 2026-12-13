@@ -484,10 +484,86 @@ func TestApplyDiscoveryModeConfig_ReproModeDisabledAtDaemonSet(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.False(t, podArgs.ReproMode)
-	// When ReproMode is disabled at DaemonSet level, the function returns
-	// early — AgentRateLimit and AlwaysCapturePayloads are not applied.
-	assert.Equal(t, 0.0, podArgs.AgentRateLimit)
-	assert.Empty(t, podArgs.AlwaysCapturePayloads)
+	// The rate limit and the always-capture paths do not depend on repro mode.
+	assert.Equal(t, 100.0, podArgs.AgentRateLimit)
+	assert.Equal(t, []string{"/health"}, podArgs.AlwaysCapturePayloads)
+}
+
+// applyOptionalPodConfig is shared by the traditional and the discovery
+// paths. With repro mode off at the DaemonSet level, a pod still gets a rate
+// limit (never 0, which would mean no limit at all) and its always-capture
+// paths, and a pod cannot turn repro mode on.
+func TestApplyOptionalPodConfig_ReproModeOffAtDaemonSet(t *testing.T) {
+	tests := []struct {
+		name          string
+		dsRateLimit   float64
+		cfg           containerConfig
+		wantRateLimit float64
+		wantPaths     []string
+	}{
+		{
+			name:          "default rate limit",
+			wantRateLimit: apispec.DefaultRateLimit,
+			wantPaths:     []string{},
+		},
+		{
+			name:          "DaemonSet --rate-limit",
+			dsRateLimit:   300.0,
+			wantRateLimit: 300.0,
+			wantPaths:     []string{},
+		},
+		{
+			name:          "per-pod rate limit and always-capture paths",
+			dsRateLimit:   300.0,
+			cfg:           containerConfig{agentRateLimit: "75", alwaysCapturePayloads: `["/login"]`},
+			wantRateLimit: 75.0,
+			wantPaths:     []string{"/login"},
+		},
+		{
+			name:          "per-pod disableReproMode=false does not turn repro mode on",
+			cfg:           containerConfig{disableReproMode: "false"},
+			wantRateLimit: apispec.DefaultRateLimit,
+			wantPaths:     []string{},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &Daemonset{InsightsReproModeEnabled: false, InsightsRateLimit: tc.dsRateLimit}
+			pod := testPod("my-pod", "default")
+			podArgs := NewPodArgs(pod.Name)
+
+			d.applyOptionalPodConfig(pod, podArgs, tc.cfg)
+
+			assert.False(t, podArgs.ReproMode)
+			assert.Equal(t, tc.wantRateLimit, podArgs.AgentRateLimit)
+			assert.Equal(t, tc.wantPaths, podArgs.AlwaysCapturePayloads)
+		})
+	}
+}
+
+func TestApplyOptionalPodConfig_ReproModeOnAtDaemonSet(t *testing.T) {
+	tests := []struct {
+		name      string
+		cfg       containerConfig
+		wantRepro bool
+	}{
+		{name: "pod does not set it", wantRepro: true},
+		{name: "pod turns it off", cfg: containerConfig{disableReproMode: "true"}, wantRepro: false},
+		{name: "pod keeps it on", cfg: containerConfig{disableReproMode: "false"}, wantRepro: true},
+		{name: "invalid value keeps it on", cfg: containerConfig{disableReproMode: "maybe"}, wantRepro: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &Daemonset{InsightsReproModeEnabled: true}
+			pod := testPod("my-pod", "default")
+			podArgs := NewPodArgs(pod.Name)
+
+			d.applyOptionalPodConfig(pod, podArgs, tc.cfg)
+
+			assert.Equal(t, tc.wantRepro, podArgs.ReproMode)
+			assert.Equal(t, apispec.DefaultRateLimit, podArgs.AgentRateLimit)
+		})
+	}
 }
 
 func TestApplyDiscoveryModeConfig_PerPodDisableReproMode(t *testing.T) {
