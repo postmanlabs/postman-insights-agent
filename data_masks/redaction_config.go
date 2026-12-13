@@ -24,8 +24,12 @@ type redactionConfig struct {
 	SensitiveValueRegexes []string `yaml:"sensitive_value_regexes"`
 }
 
-// fieldNameSeparators are the characters that field-name matching ignores.
-var fieldNameSeparators = strings.NewReplacer("-", "", "_", "")
+// fieldNameSeparators deletes the characters that field-name matching ignores.
+// NewReplacer takes (old, new) pairs: each separator is replaced with "".
+var fieldNameSeparators = strings.NewReplacer(
+	"-", "",
+	"_", "",
+)
 
 // normalizeFieldName returns the form in which field names are compared: lower
 // case, without '-' or '_'. So "access_token", "access-token", "accessToken"

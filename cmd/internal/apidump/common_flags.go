@@ -93,7 +93,7 @@ func AddCommonApiDumpFlags(cmd *cobra.Command) *CommonApidumpFlags {
 		&flags.EnableReproMode,
 		"repro-mode",
 		false,
-		"Upload the request and response payloads of error (4xx and 5xx) responses, with partial redaction; see "+util.ReproModeDocsURL,
+		"Enable repro mode to send the request and response payloads of error (4xx and 5xx) responses to Postman, after redaction. See "+util.ReproModeDocsURL,
 	)
 
 	cmd.PersistentFlags().StringSliceVar(
