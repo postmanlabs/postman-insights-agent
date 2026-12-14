@@ -9,7 +9,7 @@
 # it, into which the Insights agent attaches the Java agent. Sends each HTTPS
 # requests, and checks the agent's ebpf-stats lines: Java frames reached the
 # kernel programs and were parsed into HTTP messages. Captures also appear in
-# Postman Insights under the cluster INSIGHTS_CLUSTER_NAME (pia-kind-test).
+# Postman Insights under the cluster INSIGHTS_CLUSTER_NAME (see lib.sh).
 #
 # Prerequisites: docker, kubectl, and kind for a kind cluster; a Postman
 # Insights API key for the backend POSTMAN_ENV names. See lib.sh for the
@@ -86,6 +86,7 @@ for svc in $SERVICES; do
   kubectl logs -n "$NS" "deployment/$svc" | grep -E "${JAVA_LOG}" || true
   if [[ "$capturing" != true ]]; then
     echo "ERROR: the Java agent in ${svc} did not start capturing" >&2
+    explain_discovery_ttl "$svc" "$(kubectl logs -n "$AGENT_NS" -l app=postman-insights-agent --tail=-1)" >&2
     exit 1
   fi
 done

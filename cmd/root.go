@@ -92,7 +92,7 @@ func preRun(cmd *cobra.Command, args []string) {
 
 	// This is after argument parsing so that rest.Domain is correct,
 	// but won't be called if there is an error parsing the flags.
-	telemetry.CommandLine(cmd.Name(), os.Args)
+	telemetry.CommandLine(cmd.Name(), redactCommandLine(os.Args))
 
 	startProfiling(cmd, args)
 
@@ -125,10 +125,10 @@ func startProfiling(cmd *cobra.Command, args []string) {
 func stopProfiling(cmd *cobra.Command, args []string) {
 	if heapProfile != "" {
 		f, err := os.Create(heapProfile)
-		defer f.Close()
 		if err != nil {
 			printer.Stderr.Errorf("Can't open heap profile: %v\n", err)
 		} else {
+			defer f.Close()
 			runtime.GC()
 			err = pprof.WriteHeapProfile(f)
 			if err != nil {
@@ -186,7 +186,7 @@ func Execute() {
 			cmd.Println(cmd.UsageString())
 
 			// Dump the command line; the call in preRun  will not have been executed.
-			telemetry.CommandLine("unknown", os.Args)
+			telemetry.CommandLine("unknown", redactCommandLine(os.Args))
 
 		}
 		telemetry.Error("command execution", err)

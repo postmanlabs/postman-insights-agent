@@ -38,6 +38,7 @@ type HTTPSCaptureStats struct {
 	H2FlowsDropped  uint64 // HTTP/2 flows dropped by the decoder (budget exceeded / contained panic)
 	H2DecoderPanics uint64 // recovered HTTP/2 decoder panics
 	H2BadPaths      uint64 // HTTP/2 requests dropped for an invalid :path
+	ConnsReused     uint64 // OpenSSL connections whose SSL* SSL_new returned for a new one (from adapter)
 	CurrentCapBytes uint32 // current max_capture_bytes (thermostat-adjusted)
 	CPUPercent      float64
 
@@ -94,9 +95,9 @@ func (s HTTPSCaptureStats) format(scope statsScope) string {
 	switch scope {
 	case scopePod:
 		line = fmt.Sprintf(
-			"probes=%d flows_active=%d events=%d bytes=%d msgs=%d dropped_flows=%d h2_hpack_desyncs=%d h2_dropped_flows=%d h2_decoder_panics=%d h2_bad_paths=%d",
+			"probes=%d flows_active=%d events=%d bytes=%d msgs=%d dropped_flows=%d h2_hpack_desyncs=%d h2_dropped_flows=%d h2_decoder_panics=%d h2_bad_paths=%d conns_reused=%d",
 			s.ProbesAttached, s.FlowsActive, s.EventsEmitted, s.BytesCaptured,
-			s.MessagesEmitted, s.FlowsDropped, s.H2HPACKDesyncs, s.H2FlowsDropped, s.H2DecoderPanics, s.H2BadPaths)
+			s.MessagesEmitted, s.FlowsDropped, s.H2HPACKDesyncs, s.H2FlowsDropped, s.H2DecoderPanics, s.H2BadPaths,s.ConnsReused)
 		if s.JavaEnabled {
 			line += fmt.Sprintf(" java_events=%d java_agents_alive=%d java_agents_capturing=%d",
 				s.JavaEvents, s.JavaAgentsAlive, s.JavaAgentsCapturing)
@@ -118,10 +119,10 @@ func (s HTTPSCaptureStats) format(scope statsScope) string {
 		line = fmt.Sprintf(
 			"probes=%d flows_active=%d events=%d bytes=%d msgs=%d "+
 				"dropped_ringbuf=%d dropped_flows=%d read_failures=%d "+
-				"h2_hpack_desyncs=%d h2_dropped_flows=%d h2_decoder_panics=%d h2_bad_paths=%d cap_bytes=%d cpu=%.1f%%",
+				"h2_hpack_desyncs=%d h2_dropped_flows=%d h2_decoder_panics=%d h2_bad_paths=%d conns_reused=%d cap_bytes=%d cpu=%.1f%%",
 			s.ProbesAttached, s.FlowsActive, s.EventsEmitted, s.BytesCaptured,
 			s.MessagesEmitted, s.EventsDropped, s.FlowsDropped, s.ReadFailures,
-			s.H2HPACKDesyncs, s.H2FlowsDropped, s.H2DecoderPanics, s.H2BadPaths, s.CurrentCapBytes, s.CPUPercent)
+			s.H2HPACKDesyncs, s.H2FlowsDropped, s.H2DecoderPanics, s.H2BadPaths, s.ConnsReused, s.CurrentCapBytes, s.CPUPercent)
 		if s.JavaEnabled {
 			line += fmt.Sprintf(
 				" java_frames=%d java_events=%d java_dropped_ringbuf=%d java_netns_rejected=%d java_malformed=%d"+
@@ -187,6 +188,7 @@ func readHTTPSStats(scope statsScope, src httpsStatsSources) HTTPSCaptureStats {
 		s.H2FlowsDropped = adapterStats.H2FlowsDropped
 		s.H2DecoderPanics = adapterStats.H2DecoderPanics
 		s.H2BadPaths = adapterStats.H2BadPaths
+		s.ConnsReused = adapterStats.ConnsReused
 		s.JavaAgentsAlive = adapterStats.JavaAgentsAlive
 		s.JavaAgentsCapturing = adapterStats.JavaAgentsCapturing
 		if scope == scopePod {
@@ -471,20 +473,10 @@ func (h *httpsCapture) start(
 		ebpfArgs.ProcRoot = "/host/proc"
 	}
 
-	// eBPF uprobes are NOT network-namespace confined (unlike libpcap), so
-	// explicit filtering is required. Two mechanisms, priority order:
-	//
-	//  1. ContainerNetnsInode (pod-level, preferred in DaemonSet path)
-	//     Filters by /proc/<pid>/ns/net inode — exactly the processes inside
-	//     one container's network namespace. Eliminates N× duplicate captures
-	//     for scaled (multi-replica) pods.
-	//
-	//  2. TargetNamespaces (namespace-level, standalone apidump / fallback)
-	//     Restricts discovery to named Kubernetes namespaces via
-	//     KubeNamespaceResolver. May cause duplicate captures when a namespace
-	//     has multiple replicas. Used when ContainerNetnsInode is unavailable.
-	switch {
-	case args.HTTPS.ContainerNetnsInode != 0:
+	// Unlike libpcap, uprobes are not network-namespace confined. A non-zero
+	// inode restricts discovery to that container's processes, preventing
+	// duplicate captures for multi-replica pods.
+	if args.HTTPS.ContainerNetnsInode != 0 {
 		printer.Stderr.Infof(
 			"ebpf: pod-level netns filtering enabled (inode=%d)\n",
 			args.HTTPS.ContainerNetnsInode)
@@ -495,49 +487,6 @@ func (h *httpsCapture) start(
 			// The pod's JVMs get the Java agent's control file.
 			JVMs: true,
 		})
-
-	case len(args.HTTPS.TargetNamespaces) > 0:
-		procRoot := "/proc"
-		if _, err := os.Stat("/host/proc/self"); err == nil {
-			procRoot = "/host/proc"
-		}
-		// agentProcRoot is always /proc — that's the agent's own PID-namespace
-		// view, where CRI-returned container init PIDs live.
-		// procRoot is /host/proc on a DaemonSet (root-ns PIDs that BPF emits).
-		resolver, err := discovery.NewKubeNamespaceResolver(procRoot, "/proc")
-		if err != nil {
-			printer.Stderr.Warningf(
-				"ebpf: --https-target-namespaces set but kube client init failed (%v); "+
-					"falling back to no namespace filtering.\n", err)
-		} else {
-			allowed := make(map[string]struct{}, len(args.HTTPS.TargetNamespaces))
-			for _, ns := range args.HTTPS.TargetNamespaces {
-				allowed[ns] = struct{}{}
-			}
-			printer.Stderr.Infof(
-				"ebpf: namespace-level filtering enabled — allowed namespaces: %v\n",
-				args.HTTPS.TargetNamespaces)
-
-			// Drive a 30s refresh in the background so new pods become
-			// visible without restarting the agent.
-			stop := make(chan struct{})
-			go func() {
-				<-captureCtx.Done()
-				close(stop)
-				resolver.Close()
-			}()
-			go resolver.RunRefresh(stop, 30*time.Second)
-
-			ebpfArgs.Discovery = discovery.WatchWith(captureCtx, discovery.WatchOpts{
-				Interval:          2 * time.Second,
-				NamespaceResolver: resolver,
-				AllowedNamespaces: allowed,
-				// JVMs get control files where Java capture is allowed: in
-				// standalone apidump, its own netns (Capture.Run filters);
-				// on the DaemonSet fallback, never (no pod netns).
-				JVMs: true,
-			})
-		}
 	}
 
 	// HookLoader captures the subsystem handles after Collect has wired them

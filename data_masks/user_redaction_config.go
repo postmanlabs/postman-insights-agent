@@ -3,7 +3,6 @@ package data_masks
 import (
 	"regexp"
 	go_slices "slices"
-	"strings"
 	"sync"
 
 	"github.com/akitasoftware/akita-libs/api_schema"
@@ -24,21 +23,17 @@ type userRedactionConfig struct {
 func newUserRedactionConfig(
 	agentConfig *api_schema.ServiceAgentConfig,
 ) *userRedactionConfig {
-	fieldNames := make([]string, 0, len(agentConfig.FieldsToRedact.FieldNames))
-	for _, fieldName := range agentConfig.FieldsToRedact.FieldNames {
-		fieldNames = append(fieldNames, strings.ToLower(fieldName))
-	}
-
 	return &userRedactionConfig{
-		fieldNames:    sets.NewSet(fieldNames...),
+		fieldNames:    normalizedFieldNames(agentConfig.FieldsToRedact.FieldNames),
 		stringRegexps: agentConfig.FieldsToRedact.FieldNameRegexps,
 	}
 }
 
 // Determines whether fields with the given name should be redacted according to
-// this configuration.
+// this configuration. Names match as normalizeFieldName says; the regular
+// expressions see the name as captured.
 func (c *userRedactionConfig) redactFieldsNamed(fieldName string) bool {
-	if c.fieldNames.Contains(strings.ToLower(fieldName)) {
+	if c.fieldNames.Contains(normalizeFieldName(fieldName)) {
 		return true
 	}
 
@@ -60,12 +55,7 @@ func (c *userRedactionConfig) redactStringRegex(v string) bool {
 func (c *userRedactionConfig) update(
 	agentConfig *api_schema.ServiceAgentConfig,
 ) {
-	fieldNames := make([]string, 0, len(agentConfig.FieldsToRedact.FieldNames))
-	for _, fieldName := range agentConfig.FieldsToRedact.FieldNames {
-		fieldNames = append(fieldNames, strings.ToLower(fieldName))
-	}
-
-	newFieldNames := sets.NewSet(fieldNames...)
+	newFieldNames := normalizedFieldNames(agentConfig.FieldsToRedact.FieldNames)
 
 	// Filter out empty regular expressions from the incoming configuration. These
 	// match everything, which is almost certainly not what is intended. If the

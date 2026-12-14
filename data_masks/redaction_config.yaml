@@ -5,6 +5,7 @@ sensitive_keys:
 - auth
 - auth-key
 - authKey
+- authorization
 - clientSecret
 - clientToken
 - consumerSecret
@@ -13,6 +14,7 @@ sensitive_keys:
 - postman_sid
 - primarySecret
 - proxy-authorization
+- refresh_token
 - secondarySecret
 - secretKey
 - sessionToken

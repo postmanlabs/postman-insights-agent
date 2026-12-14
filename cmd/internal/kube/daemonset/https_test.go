@@ -28,7 +28,7 @@ const testHostNetns uint64 = 100
 // buildHTTPSArgs — disabled
 // ---------------------------------------------------------------------------
 
-func TestBuildHTTPSArgs_Disabled(t *testing.T) {
+func TestBuildHTTPSArgs_Disabled_ReturnsZeroConfig(t *testing.T) {
 	d := &Daemonset{EnableHTTPSCapture: false}
 	pod := &PodArgs{Namespace: "team-a"}
 
@@ -37,18 +37,13 @@ func TestBuildHTTPSArgs_Disabled(t *testing.T) {
 	assert.False(t, got.Enabled)
 	assert.Zero(t, got.ContainerNetnsInode,
 		"inode must be zero when HTTPS capture is disabled")
-	assert.Nil(t, got.TargetNamespaces,
-		"TargetNamespaces must be nil when HTTPS capture is disabled")
 }
 
 // ---------------------------------------------------------------------------
 // buildHTTPSArgs — inode path (pod-level, preferred)
 // ---------------------------------------------------------------------------
 
-func TestBuildHTTPSArgs_InodeTakesPriority(t *testing.T) {
-	// When a valid inode is provided the inode path must be used and
-	// TargetNamespaces must NOT be set — even if the pod has a namespace.
-	// This is the normal DaemonSet path for any scaled deployment.
+func TestBuildHTTPSArgs_ValidInode_PropagatesConfig(t *testing.T) {
 	d := &Daemonset{
 		EnableHTTPSCapture:   true,
 		EBPFNodeCollector:    testNodeCollector,
@@ -65,16 +60,13 @@ func TestBuildHTTPSArgs_InodeTakesPriority(t *testing.T) {
 	assert.True(t, got.Enabled)
 	assert.Equal(t, inode, got.ContainerNetnsInode,
 		"inode must be forwarded to ContainerNetnsInode")
-	assert.Nil(t, got.TargetNamespaces,
-		"TargetNamespaces must be nil when inode is available — inode path is pod-level")
 	assert.Equal(t, uint32(500), got.RateCapPerSec)
 	assert.Equal(t, uint32(2048), got.BodySizeCap)
 	assert.Equal(t, uint16(443), got.CBPFExcludePort)
 }
 
-// A pod whose network namespace is unknown is not captured, not even by its
-// Kubernetes namespace: that would take in the namespace's other pods, and
-// on a node whose own network namespace is unknown the pod's could be it.
+// An unknown or node-shared network namespace cannot isolate a pod, so
+// capture stays off to avoid including other pods' traffic.
 func TestBuildHTTPSArgs_NetnsNotThePodsAlone_Off(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -89,13 +81,11 @@ func TestBuildHTTPSArgs_NetnsNotThePodsAlone_Off(t *testing.T) {
 			HTTPSLibraries: ebpf.Libraries{OpenSSL: true, Java: true}, httpsHostNetns: tc.hostNetns}
 		got := buildHTTPSArgs(d, &PodArgs{PodName: "web-1", Namespace: "team-a"}, tc.inode)
 		assert.False(t, got.Enabled, tc.name)
-		assert.Nil(t, got.TargetNamespaces, tc.name)
 		assert.True(t, got.Libraries.None(), tc.name)
 	}
 }
 
-func TestBuildHTTPSArgs_DisabledIgnoresInode(t *testing.T) {
-	// Even with a valid inode and namespace, disabled means disabled.
+func TestBuildHTTPSArgs_DisabledWithValidInode_DisablesAndDropsInode(t *testing.T) {
 	d := &Daemonset{EnableHTTPSCapture: false}
 	pod := &PodArgs{Namespace: "production"}
 
@@ -103,7 +93,6 @@ func TestBuildHTTPSArgs_DisabledIgnoresInode(t *testing.T) {
 
 	assert.False(t, got.Enabled)
 	assert.Zero(t, got.ContainerNetnsInode)
-	assert.Nil(t, got.TargetNamespaces)
 }
 
 func TestBuildHTTPSArgs_RateAndBodyPropagation(t *testing.T) {

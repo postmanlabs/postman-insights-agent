@@ -7,7 +7,7 @@
 # HTTPS requests to it, and checks the agent's ebpf-stats line for its pod:
 # the libssl uprobes captured its requests and responses, parsed into HTTP
 # messages. Captures also appear in Postman Insights under the cluster
-# INSIGHTS_CLUSTER_NAME (pia-kind-test). For gRPC and requests from your
+# INSIGHTS_CLUSTER_NAME (see lib.sh). For gRPC and requests from your
 # machine, see test/e2e/SERVICE-TEST-GUIDE.md.
 #
 # Prerequisites: docker, kubectl, and kind for a kind cluster; a Postman

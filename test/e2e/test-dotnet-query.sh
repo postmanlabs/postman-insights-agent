@@ -9,7 +9,7 @@
 #
 # The agent does not log the requests it captures: check the endpoints and
 # their query parameters in Postman Insights (the cluster INSIGHTS_CLUSTER_NAME
-# of the deploy script, pia-kind-test by default), and
+# of the deploy script, which it prints), and
 # the pod's msgs counter in the agent's ebpf-stats lines:
 #   kubectl logs -n postman-insights daemonset/postman-insights-agent --since=2m | grep 'ebpf-stats: pod=dotnet-service'
 
@@ -61,6 +61,6 @@ run "numeric and boolean-like" \
 run "unicode (UTF-8 percent-encoded)" \
   "${BASE}${PATH_EP}?q=caf%C3%A9"
 
-echo "=== Expected in Postman Insights (cluster ${INSIGHTS_CLUSTER_NAME:-pia-kind-test}): /phase5b2 with these query parameters ==="
+echo "=== Expected in Postman Insights (cluster ${INSIGHTS_CLUSTER_NAME:-printed by the deploy script}): /phase5b2 with these query parameters ==="
 echo "The pod's msgs counter in the agent's ebpf-stats lines grows by two per request:"
 echo "  kubectl logs -n postman-insights daemonset/postman-insights-agent --since=3m | grep 'ebpf-stats: pod=dotnet-service'"

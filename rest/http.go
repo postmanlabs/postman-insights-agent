@@ -77,16 +77,18 @@ func initHTTPClient() {
 		IdleConnTimeout: 60 * time.Second,
 	}
 	if ProxyAddress != "" {
-		proxyURL, err := url.Parse(ProxyAddress)
+		proxyURL, err := parseProxyAddress(ProxyAddress)
 		if err != nil {
+			// Fail every request rather than connect directly, which could
+			// bypass the network's policy. The host is a placeholder, not the
+			// flag's value, so connection errors cannot log credentials in it.
+			printer.Warningf("Invalid --proxy %s: %v\n", RedactProxyAddress(ProxyAddress), err)
 			proxyURL = &url.URL{
-				Host: ProxyAddress,
+				Scheme: "http",
+				Host:   "invalid-proxy.invalid",
 			}
 		}
-		if proxyURL.Scheme == "" {
-			proxyURL.Scheme = "http"
-		}
-		printer.Debugf("Using proxy %v\n", proxyURL)
+		printer.Debugf("Using proxy %s\n", redactProxyURL(proxyURL))
 		transport.Proxy = func(*http.Request) (*url.URL, error) {
 			return proxyURL, nil
 		}
