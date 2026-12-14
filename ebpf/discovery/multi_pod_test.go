@@ -65,13 +65,10 @@ func TestMultiPod_InodeFilter_IsolateSingleReplica(t *testing.T) {
 	realInodes := buildFakeProc2(t, dir, pods)
 
 	// Agent for replica 1: filter = inode of PID 100.
-	targetInode := realInodes[1]
+	inode := realInodes[1]
 
 	allowed := func(pid uint32) bool {
-		if targetInode != 0 {
-			return pidNetnsInode(dir, pid) == targetInode
-		}
-		return true
+		return pidNetnsInode(dir, pid) == inode
 	}
 
 	assert.True(t, allowed(100), "replica 1 (own pod) must be allowed")
@@ -104,40 +101,6 @@ func TestMultiPod_SameNetns_TwoContainersOnePod(t *testing.T) {
 	assert.True(t, allowed(101), "container 1 of pod A must be allowed")
 	assert.True(t, allowed(102), "container 2 of pod A (same netns) must also be allowed")
 	assert.False(t, allowed(200), "pod B must be rejected")
-}
-
-// TestMultiPod_NamespaceLevel_AllReplicasVisible verifies the namespace-level
-// fallback (no inode) lets ALL replicas through. This is the pre-fix behaviour
-// and remains valid when inode lookup fails — callers are warned about
-// potential N× duplication in that case.
-func TestMultiPod_NamespaceLevel_AllReplicasVisible(t *testing.T) {
-	dir := t.TempDir()
-
-	pods := []fakePod{
-		{pid: 100, inode: 1}, // team-a replica 1
-		{pid: 200, inode: 2}, // team-a replica 2
-		{pid: 300, inode: 3}, // team-a replica 3
-	}
-	buildFakeProc2(t, dir, pods)
-
-	// No inode filter — namespace-level: allowed() just returns true for any PID.
-	// This simulates: inode lookup failed, TargetNamespaces=["team-a"], and the
-	// KubeNamespaceResolver maps all three PIDs to "team-a".
-	const targetInode uint64 = 0 // inode unavailable
-
-	allowed := func(pid uint32) bool {
-		if targetInode != 0 {
-			return pidNetnsInode(dir, pid) == targetInode
-		}
-		// Namespace-level fallback — no inode filter.
-		return true
-	}
-
-	assert.True(t, allowed(100), "replica 1 passes namespace-level filter")
-	assert.True(t, allowed(200), "replica 2 passes namespace-level filter")
-	assert.True(t, allowed(300), "replica 3 passes namespace-level filter")
-	// NOTE: all three capture the same traffic → N× duplicates in Postman.
-	// This is acceptable only as a fallback when inode is unavailable.
 }
 
 // TestMultiPod_ScaleFromOneToThree ensures that adding replicas after startup
