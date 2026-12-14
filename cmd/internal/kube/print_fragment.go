@@ -165,9 +165,14 @@ func createTerraformContainer(opts SidecarOpts) *hclwrite.File {
 	for _, c := range opts.capabilities() {
 		caps = append(caps, cty.StringVal(c))
 	}
-	containerBody.AppendNewBlock("security_context", []string{}).
-		Body().AppendNewBlock("capabilities", []string{}).
+	securityContext := containerBody.AppendNewBlock("security_context", []string{}).Body()
+	securityContext.AppendNewBlock("capabilities", []string{}).
 		Body().SetAttributeValue("add", cty.ListVal(caps))
+	// The same seccomp profile as the kube inject sidecar (see securityContext).
+	if opts.EnableHTTPSCapture {
+		securityContext.AppendNewBlock("seccomp_profile", []string{}).
+			Body().SetAttributeValue("type", cty.StringVal(string(v1.SeccompProfileTypeRuntimeDefault)))
+	}
 
 	// Build args based on onboarding mode
 	var argList []cty.Value
