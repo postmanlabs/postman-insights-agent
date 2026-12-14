@@ -111,6 +111,16 @@ func TestStatsConcurrentIncrements(t *testing.T) {
 	assert.Equal(t, uint64(goroutines*perGoroutine), s.Snapshot().WitnessesPaired)
 }
 
+func TestIncrBodyDecompressionCapped_CountsIntoSnapshot(t *testing.T) {
+	var nilStats *Stats
+	assert.NotPanics(t, nilStats.IncrBodyDecompressionCapped)
+
+	s := New()
+	s.IncrBodyDecompressionCapped()
+	s.IncrBodyDecompressionCapped()
+	assert.Equal(t, uint64(2), s.Snapshot().BodyDecompressionCapped)
+}
+
 func TestRecordNegativeLatencyBuckets(t *testing.T) {
 	s := New()
 	s.RecordNegativeLatency(-0.5)   // under 1ms
