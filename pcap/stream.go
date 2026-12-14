@@ -110,7 +110,7 @@ func (f *tcpFlow) reassembled(sg reassembly.ScatterGather) {
 	if hole > 0 {
 		// The supplied data skips over a hole. Finish parsing whatever we were in the middle of.
 		f.flushInProgress()
-		f.stream.stats.IncrTCPHoleSkipped()
+		f.stream.stats.AddTCPHoleSkipped(uint64(hole))
 	}
 
 	// Close terminated stream. Finish parsing whatever was in flight.
@@ -291,6 +291,7 @@ func (f *tcpFlow) flushInProgress() {
 		// certainly very small in size.
 		now := f.stream.clock.Now()
 		f.stream.sink.Enqueue(f.toPNT(now, now, akinet.DroppedBytes(f.unparsedByteCnt)))
+		f.unparsedByteCnt = 0
 	}
 }
 

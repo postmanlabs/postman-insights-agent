@@ -501,8 +501,8 @@ func TestTCPFlowHoleFlushesMessageInProgress(t *testing.T) {
 	}
 	f.reassembled(sg)
 
-	if got := stats.Snapshot().TCPHoleSkipped; got != 1 {
-		t.Errorf("TCPHoleSkipped = %d, want 1", got)
+	if got := stats.Snapshot().TCPHoleSkipped; got != 95 {
+		t.Errorf("TCPHoleSkipped = %d, want 95", got)
 	}
 	if len(out) != 2 {
 		t.Fatalf("expected exactly two PNTs, got %d", len(out))
@@ -525,6 +525,128 @@ func TestTCPFlowHoleFlushesMessageInProgress(t *testing.T) {
 		if got := resp.Body.String(); got != e.body {
 			t.Errorf("%d body = %q, want %q", e.status, got, e.body)
 		}
+	}
+}
+
+// Bytes held back while no parser could be chosen yet are reported as dropped
+// at a hole, and are not reported a second time when the stream ends.
+func TestTCPFlowHoleDropsBytesAwaitingParser(t *testing.T) {
+	testCases := []struct {
+		name     string
+		tail     string
+		isEnd    bool
+		expected []akinet.ParsedNetworkTraffic
+	}{
+		{
+			name: "message after the hole",
+			tail: "prince|yay!|",
+			expected: []akinet.ParsedNetworkTraffic{
+				dummyPNT(akinet.DroppedBytes(len("pr"))),
+				dummyPNT(akinet.AkitaPrince("yay!")),
+			},
+		},
+		{
+			name:  "stream ends at the hole",
+			isEnd: true,
+			expected: []akinet.ParsedNetworkTraffic{
+				dummyPNT(akinet.DroppedBytes(len("pr"))),
+			},
+		},
+	}
+
+	for _, c := range testCases {
+		t.Run(c.name, func(t *testing.T) {
+			stats := capturestats.New()
+			out := make(chan akinet.ParsedNetworkTraffic, 10)
+			fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{
+				princeParserFactory{},
+				pineappleParserFactory{},
+			})
+			f := newTestTCPFlow(out, fs, stats, nil)
+
+			// Too short to pick a parser.
+			f.reassembled(&fakeScatterGather{data: memview.New([]byte("pr")), keepFrom: -1})
+			if len(out) != 0 {
+				t.Fatalf("expected the parser to still be undecided, got %d PNTs", len(out))
+			}
+
+			f.reassembled(&fakeScatterGather{
+				data:     memview.New([]byte(c.tail)),
+				keepFrom: -1,
+				isEnd:    c.isEnd,
+				skip:     10,
+			})
+			f.flushInProgress()
+
+			if got := stats.Snapshot().TCPHoleSkipped; got != 10 {
+				t.Errorf("TCPHoleSkipped = %d, want 10", got)
+			}
+			if len(out) != len(c.expected) {
+				t.Fatalf("expected exactly %d PNTs, got %d", len(c.expected), len(out))
+			}
+			actual := make([]akinet.ParsedNetworkTraffic, 0, len(c.expected))
+			for range c.expected {
+				actual = append(actual, <-out)
+			}
+			if diff := netParseCmp(c.expected, actual); diff != "" {
+				t.Errorf("found diff:\n%s", diff)
+			}
+		})
+	}
+}
+
+// A hole can come in the stream's final delivery. The message in flight is
+// still finished with what it had, followed by whatever came after the hole.
+func TestTCPFlowHoleAtStreamEnd(t *testing.T) {
+	testCases := []struct {
+		name     string
+		tail     string
+		expected []int
+	}{
+		{"nothing after the hole", "", []int{200}},
+		{"message after the hole", "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", []int{200, 404}},
+	}
+
+	for _, c := range testCases {
+		t.Run(c.name, func(t *testing.T) {
+			pool, err := buffer_pool.MakeBufferPool(1024*1024, 4*1024)
+			if err != nil {
+				t.Fatalf("creating buffer pool: %v", err)
+			}
+
+			stats := capturestats.New()
+			out := make(chan akinet.ParsedNetworkTraffic, 10)
+			fs := akinet.TCPParserFactorySelector([]akinet.TCPParserFactory{
+				akihttp.NewHTTPResponseParserFactory(pool),
+			})
+			f := newTestTCPFlow(out, fs, stats, nil)
+
+			f.reassembled(&fakeScatterGather{
+				data: memview.New([]byte("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhello")),
+			})
+			f.reassembled(&fakeScatterGather{
+				data:  memview.New([]byte(c.tail)),
+				skip:  95,
+				isEnd: true,
+			})
+			f.flushInProgress()
+
+			if got := stats.Snapshot().TCPHoleSkipped; got != 95 {
+				t.Errorf("TCPHoleSkipped = %d, want 95", got)
+			}
+			if len(out) != len(c.expected) {
+				t.Fatalf("expected exactly %d PNTs, got %d", len(c.expected), len(out))
+			}
+			for _, status := range c.expected {
+				resp, ok := (<-out).Content.(akinet.HTTPResponse)
+				if !ok {
+					t.Fatalf("expected an HTTP %d response", status)
+				}
+				if resp.StatusCode != status {
+					t.Errorf("status code = %d, want %d", resp.StatusCode, status)
+				}
+			}
+		})
 	}
 }
 

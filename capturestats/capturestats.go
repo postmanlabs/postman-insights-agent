@@ -42,10 +42,10 @@ type Stats struct {
 	// ReassemblyGapFlushed counts TCP streams force-flushed because an
 	// expected-but-missing segment sat unfilled past the reassembler's
 	// timeout -- usually the downstream consequence of a kernel packet drop.
-	// TCPHoleSkipped counts reassembled deliveries that skipped over missing
-	// bytes, whether the reassembler gave up on the hole because of the flush
+	// TCPHoleSkipped counts missing bytes that reassembled deliveries skipped
+	// over, whether the reassembler gave up on a hole because of the flush
 	// timeout or because its page buffer filled up; any message in flight at
-	// the hole is cut short.
+	// a hole is cut short.
 	NilAssemblerContext           uint64
 	BadAssemblerContextType       uint64
 	NilAssemblerContextAfterParse uint64
@@ -311,11 +311,11 @@ func (s *Stats) AddReassemblyGapFlushed(n uint64) {
 	}
 	atomic.AddUint64(&s.ReassemblyGapFlushed, n)
 }
-func (s *Stats) IncrTCPHoleSkipped() {
+func (s *Stats) AddTCPHoleSkipped(n uint64) {
 	if s == nil {
 		return
 	}
-	atomic.AddUint64(&s.TCPHoleSkipped, 1)
+	atomic.AddUint64(&s.TCPHoleSkipped, n)
 }
 
 func (s *Stats) IncrDiscardedRequests() {
