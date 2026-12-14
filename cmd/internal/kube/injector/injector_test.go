@@ -206,7 +206,7 @@ func Test_InjectPodSettings(t *testing.T) {
 	}
 	sidecar := Sidecar{
 		Container: v1.Container{Name: "sidecar", Image: "fake-image"},
-		Volumes:   []v1.Volume{hostPath("host-proc", "/proc"), hostPath("sys-fs-bpf", "/sys/fs/bpf")},
+		Volumes:   []v1.Volume{hostPath("host-proc", "/proc"), hostPath("sys-kernel-debug", "/sys/kernel/debug")},
 		HostPID:   true,
 	}
 
@@ -216,7 +216,7 @@ func Test_InjectPodSettings(t *testing.T) {
 		if assert.NoError(t, err) {
 			spec := podSpecOf(t, out[0])
 			assert.True(t, spec.HostPID)
-			assert.Equal(t, []v1.Volume{hostPath("data", "/data"), hostPath("host-proc", "/proc"), hostPath("sys-fs-bpf", "/sys/fs/bpf")}, spec.Volumes)
+			assert.Equal(t, []v1.Volume{hostPath("data", "/data"), hostPath("host-proc", "/proc"), hostPath("sys-kernel-debug", "/sys/kernel/debug")}, spec.Volumes)
 			assert.Equal(t, []string{"nginx", "sidecar"}, []string{spec.Containers[0].Name, spec.Containers[1].Name})
 		}
 	})
@@ -225,7 +225,7 @@ func Test_InjectPodSettings(t *testing.T) {
 		inj := injectorImpl{objects: []*unstructured.Unstructured{deploymentWith(hostPath("host-proc", "/proc"))}}
 		out, err := inj.Inject(sidecar)
 		if assert.NoError(t, err) {
-			assert.Equal(t, []v1.Volume{hostPath("host-proc", "/proc"), hostPath("sys-fs-bpf", "/sys/fs/bpf")}, podSpecOf(t, out[0]).Volumes)
+			assert.Equal(t, []v1.Volume{hostPath("host-proc", "/proc"), hostPath("sys-kernel-debug", "/sys/kernel/debug")}, podSpecOf(t, out[0]).Volumes)
 		}
 	})
 

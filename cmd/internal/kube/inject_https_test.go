@@ -46,3 +46,27 @@ func TestInjectedSidecarPodSettings(t *testing.T) {
 			plain.HostPID, len(plain.Volumes), len(plain.Container.VolumeMounts))
 	}
 }
+
+// HTTPS capture mounts every node directory read-only and mounts no bpffs
+// (the agent pins no BPF objects); kube inject and the Helm and Terraform
+// fragments agree on it.
+func TestSidecarHTTPSMounts(t *testing.T) {
+	opts := SidecarOpts{ProjectID: "svc_test", EnableHTTPSCapture: true}
+	container := createPostmanSidecar(opts)
+	tf := string(createTerraformContainer(opts).Bytes())
+
+	for _, m := range container.VolumeMounts {
+		if !m.ReadOnly {
+			t.Errorf("mount %s at %s is not read-only", m.Name, m.MountPath)
+		}
+		if m.MountPath == "/sys/fs/bpf" {
+			t.Errorf("mount %s mounts bpffs", m.Name)
+		}
+	}
+	if n := strings.Count(tf, "read_only  = true"); n != len(container.VolumeMounts) {
+		t.Errorf("the Terraform fragment has %d read-only mounts, want %d:\n%s", n, len(container.VolumeMounts), tf)
+	}
+	if strings.Contains(tf, "/sys/fs/bpf") || strings.Contains(helmPodSpecNote(), "/sys/fs/bpf") {
+		t.Error("a fragment still names /sys/fs/bpf")
+	}
+}

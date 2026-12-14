@@ -517,37 +517,43 @@ func (d *Daemonset) inspectPodForEnvVars(pod coreV1.Pod, podArgs *PodArgs) error
 		}
 	}
 
+	d.applyOptionalPodConfig(pod, podArgs, mainContainerConfig)
+	return nil
+}
+
+// applyOptionalPodConfig sets the per-pod settings that do not decide which
+// service the pod reports to: dropping NGINX traffic, the rate limit, the
+// always-capture paths and repro mode. Each one is independent of the others;
+// in particular the rate limit and the always-capture paths apply whether
+// repro mode is on or off.
+func (d *Daemonset) applyOptionalPodConfig(pod coreV1.Pod, podArgs *PodArgs, cfg containerConfig) {
 	// Check if Nginx traffic should be dropped, with a default fallback to the DaemonSet config
-	podArgs.DropNginxTraffic = parseBoolConfig(mainContainerConfig.dropNginxTraffic, "dropNginxTraffic", pod.Name, viper.GetBool("drop-nginx-traffic"))
-
-	// Determine ReproMode flag for the apidump process
-	podArgs.ReproMode = d.InsightsReproModeEnabled
-
-	if !d.InsightsReproModeEnabled {
-		printer.Infof("Repro mode is disabled at the DaemonSet level for pod: %s\n", pod.Name)
-		return nil
-	}
-
-	// Check if ReproMode is explicitly disabled at the pod level
-	podArgs.ReproMode = !parseBoolConfig(mainContainerConfig.disableReproMode, "disableReproMode", pod.Name, !d.InsightsReproModeEnabled)
+	podArgs.DropNginxTraffic = parseBoolConfig(cfg.dropNginxTraffic, "dropNginxTraffic", pod.Name, viper.GetBool("drop-nginx-traffic"))
 
 	podArgs.AgentRateLimit = d.InsightsRateLimit
-	if mainContainerConfig.agentRateLimit != "" {
-		if limit, err := strconv.ParseFloat(mainContainerConfig.agentRateLimit, 64); err == nil {
+	if cfg.agentRateLimit != "" {
+		if limit, err := strconv.ParseFloat(cfg.agentRateLimit, 64); err == nil {
 			podArgs.AgentRateLimit = limit
 		} else {
 			printer.Stderr.Warningf(
 				"POSTMAN_INSIGHTS_AGENT_RATE_LIMIT value: '%v' could not be parsed: %v, using default: '%v'\n",
-				mainContainerConfig.agentRateLimit, err, apispec.DefaultRateLimit)
+				cfg.agentRateLimit, err, apispec.DefaultRateLimit)
 		}
 	}
 	if podArgs.AgentRateLimit <= 0.0 {
 		podArgs.AgentRateLimit = apispec.DefaultRateLimit
 	}
 
-	podArgs.AlwaysCapturePayloads = parseSliceConfig(mainContainerConfig.alwaysCapturePayloads, "alwaysCapturePayloads", pod.Name)
+	podArgs.AlwaysCapturePayloads = parseSliceConfig(cfg.alwaysCapturePayloads, "alwaysCapturePayloads", pod.Name)
 
-	return nil
+	// Repro mode is on only when the DaemonSet turns it on and the pod does
+	// not turn it off.
+	if !d.InsightsReproModeEnabled {
+		printer.Infof("Repro mode is disabled at the DaemonSet level for pod: %s\n", pod.Name)
+		podArgs.ReproMode = false
+		return
+	}
+	podArgs.ReproMode = !parseBoolConfig(cfg.disableReproMode, "disableReproMode", pod.Name, false)
 }
 
 // applyDiscoveryModeConfig processes the container config for a pod running under
@@ -627,31 +633,7 @@ func (d *Daemonset) applyDiscoveryModeConfig(pod coreV1.Pod, podArgs *PodArgs, m
 	}
 
 	// Apply optional per-pod configs regardless of which path was taken.
-	podArgs.DropNginxTraffic = parseBoolConfig(mainConfig.dropNginxTraffic, "dropNginxTraffic", pod.Name, viper.GetBool("drop-nginx-traffic"))
-
-	podArgs.ReproMode = d.InsightsReproModeEnabled
-	if !d.InsightsReproModeEnabled {
-		printer.Infof("Repro mode is disabled at the DaemonSet level for pod: %s\n", pod.Name)
-		return nil
-	}
-	podArgs.ReproMode = !parseBoolConfig(mainConfig.disableReproMode, "disableReproMode", pod.Name, !d.InsightsReproModeEnabled)
-
-	podArgs.AgentRateLimit = d.InsightsRateLimit
-	if mainConfig.agentRateLimit != "" {
-		if limit, err := strconv.ParseFloat(mainConfig.agentRateLimit, 64); err == nil {
-			podArgs.AgentRateLimit = limit
-		} else {
-			printer.Stderr.Warningf(
-				"POSTMAN_INSIGHTS_AGENT_RATE_LIMIT value: '%v' could not be parsed: %v, using default: '%v'\n",
-				mainConfig.agentRateLimit, err, apispec.DefaultRateLimit)
-		}
-	}
-	if podArgs.AgentRateLimit <= 0.0 {
-		podArgs.AgentRateLimit = apispec.DefaultRateLimit
-	}
-
-	podArgs.AlwaysCapturePayloads = parseSliceConfig(mainConfig.alwaysCapturePayloads, "alwaysCapturePayloads", pod.Name)
-
+	d.applyOptionalPodConfig(pod, podArgs, mainConfig)
 	return nil
 }
 
