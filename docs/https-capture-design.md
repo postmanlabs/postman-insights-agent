@@ -128,6 +128,7 @@ Without `SYS_PTRACE` the agent captures OpenSSL only; without `SETUID` and `SETG
 `kube inject`, `kube helm-fragment` and `kube tf-fragment` with `--enable-https-capture` generate the sidecar container with its read-only mounts and `BPF`, `PERFMON` and, with `java`, `SYS_PTRACE` (`SidecarOpts` in `cmd/internal/kube/util.go`).
 `kube inject` also sets `hostPID: true` and adds the hostPath volumes the mounts name (`sys-kernel-debug`, `host-proc`; `httpsCaptureHostPaths` in the same file) to the pod.
 The Helm and Terraform fragments carry only the container, so they print what to add to the pod spec.
+The sidecar, in all three, runs under the runtime's default seccomp profile; it has no `SYS_ADMIN`, so that needs a runtime that allows `bpf` and `perf_event_open` with `BPF` and `PERFMON`, such as containerd 1.6.9 or newer.
 The programs only observe: they never change syscalls or packets, and the kernel verifier checks them before they load.
 
 ## 7. Privacy

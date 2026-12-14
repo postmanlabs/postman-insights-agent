@@ -297,10 +297,23 @@ func createPostmanSidecar(opts SidecarOpts) v1.Container {
 				v1.ResourceMemory: memory,
 			},
 		},
-		SecurityContext: &v1.SecurityContext{
-			Capabilities: &v1.Capabilities{Add: caps},
-		},
+		SecurityContext: opts.securityContext(caps),
 	}
+}
+
+// securityContext returns the sidecar's security context. With HTTPS capture
+// the sidecar runs under the container runtime's default seccomp profile. It
+// is set on the sidecar only, never on the application's containers.
+//
+// The sidecar has BPF and PERFMON but not SYS_ADMIN. containerd's default
+// profile allows bpf and perf_event_open to such a container from 1.6.9;
+// older versions allow them only with SYS_ADMIN.
+func (opts SidecarOpts) securityContext(caps []v1.Capability) *v1.SecurityContext {
+	sc := &v1.SecurityContext{Capabilities: &v1.Capabilities{Add: caps}}
+	if opts.EnableHTTPSCapture {
+		sc.SeccompProfile = &v1.SeccompProfile{Type: v1.SeccompProfileTypeRuntimeDefault}
+	}
+	return sc
 }
 
 // httpsCaptureHostPath is a node directory the sidecar needs for HTTPS
