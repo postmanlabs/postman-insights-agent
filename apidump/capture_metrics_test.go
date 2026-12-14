@@ -216,3 +216,45 @@ func TestTelemetryWorkerFinalizationIncludesLateCaptureMetrics(t *testing.T) {
 		t.Fatalf("pcap_unmatched_response_stream_capacity_evicted = %d, want 2", reported["pcap_unmatched_response_stream_capacity_evicted"])
 	}
 }
+
+func TestReportCaptureMetrics_BodyDecompressionCapped_ReportsDeltaPerSource(t *testing.T) {
+	reported := map[string]uint64{}
+	a := &apidump{
+		Args: &Args{
+			DaemonsetArgs: optionals.Some(DaemonsetArgs{
+				ReportTelemetryCount: func(event string, count uint64) {
+					reported[event] += count
+				},
+			}),
+		},
+		captureStats:     capturestats.New(),
+		ebpfCaptureStats: capturestats.New(),
+		dumpSummary: &Summary{
+			PrefilterSummary: trace.NewPacketCounter(),
+			FilterSummary:    trace.NewPacketCounter(),
+		},
+	}
+	var previous captureMetricsSnapshot
+
+	a.captureStats.IncrBodyDecompressionCapped()
+	a.captureStats.IncrBodyDecompressionCapped()
+	a.ebpfCaptureStats.IncrBodyDecompressionCapped()
+	a.reportCaptureMetrics(&previous)
+
+	if reported["pcap_body_decompression_capped"] != 2 {
+		t.Fatalf("pcap_body_decompression_capped = %d, want 2", reported["pcap_body_decompression_capped"])
+	}
+	if reported["ebpf_body_decompression_capped"] != 1 {
+		t.Fatalf("ebpf_body_decompression_capped = %d, want 1", reported["ebpf_body_decompression_capped"])
+	}
+
+	a.captureStats.IncrBodyDecompressionCapped()
+	a.reportCaptureMetrics(&previous)
+
+	if reported["pcap_body_decompression_capped"] != 3 {
+		t.Fatalf("pcap_body_decompression_capped = %d after second tick, want 3 (delta of 1)", reported["pcap_body_decompression_capped"])
+	}
+	if reported["ebpf_body_decompression_capped"] != 1 {
+		t.Fatalf("ebpf_body_decompression_capped = %d after second tick, want 1 (no new delta)", reported["ebpf_body_decompression_capped"])
+	}
+}
