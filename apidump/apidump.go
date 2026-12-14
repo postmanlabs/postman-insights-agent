@@ -196,24 +196,10 @@ type HTTPSCaptureArgs struct {
 	// none, HTTPS capture is off.
 	Libraries ebpf.Libraries
 
-	// TargetNamespaces restricts uprobe attachment to processes whose
-	// Kubernetes namespace is in the list (--https-target-namespaces).
-	//
-	// Only the standalone `apidump` command sets it, as an explicit opt-in:
-	// it widens a sidecar's capture beyond its own pod (ebpf.StandaloneScope)
-	// to every pod of those namespaces on the node. The DaemonSet confines
-	// each pod to its own network namespace (ContainerNetnsInode).
-	TargetNamespaces []string
-
 	// ContainerNetnsInode, when non-zero, restricts eBPF discovery to PIDs
-	// whose /proc/<pid>/ns/net inode matches this value — i.e. exactly the
-	// processes inside one container's network namespace. This is pod-level
-	// precision (vs TargetNamespaces which is namespace-level) and eliminates
-	// duplicate captures when a namespace has multiple pod replicas.
-	//
-	// Set by the DaemonSet path from the container's init PID via
-	// CRIClient.GetContainerPID. A pod whose inode is unknown, or is the
-	// node's, gets no HTTPS capture (ebpf.PodNetnsSkipReason).
+	// whose /proc/<pid>/ns/net inode matches, preventing duplicate captures
+	// across pod replicas. Zero disables this filter. An unknown or node-shared
+	// inode disables pod capture (ebpf.PodNetnsSkipReason).
 	ContainerNetnsInode uint64
 
 	// BodySizeCap is the per-SSL-call plaintext byte cap forwarded to BPF as
