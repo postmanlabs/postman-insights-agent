@@ -21,6 +21,10 @@ type PartialWitness struct {
 
 	// Key used to pair this PartialWitness up with its counterpart.
 	PairKey akid.WitnessID
+
+	// True if any body on this witness was truncated after hitting
+	// MaxDecompressedBodySize.
+	BodyDecompressionCapped bool
 }
 
 // Generates a v5 UUID as witness ID based on stream ID and seq.

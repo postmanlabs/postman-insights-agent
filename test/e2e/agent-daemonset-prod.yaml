@@ -135,6 +135,13 @@ spec:
           privileged: true   # kind requires this for BPF on the LinuxKit kernel
           capabilities:
             add: ["BPF", "PERFMON", "NET_RAW", "SYS_ADMIN"]
+        resources:
+          requests:
+            cpu: 200m
+            memory: 1Gi
+          limits:
+            cpu: 500m
+            memory: 1Gi
         volumeMounts:
         - { name: sys-kernel-debug, mountPath: /sys/kernel/debug, readOnly: true }
         # /host/proc: the node's /proc, as on a real cluster (see the volume).
