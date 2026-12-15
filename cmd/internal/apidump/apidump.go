@@ -17,7 +17,6 @@ import (
 	"github.com/postmanlabs/postman-insights-agent/cmd/internal/pluginloader"
 	"github.com/postmanlabs/postman-insights-agent/ebpf"
 	"github.com/postmanlabs/postman-insights-agent/location"
-	"github.com/postmanlabs/postman-insights-agent/netns"
 	"github.com/postmanlabs/postman-insights-agent/printer"
 	"github.com/postmanlabs/postman-insights-agent/rest"
 	"github.com/postmanlabs/postman-insights-agent/telemetry"
@@ -328,10 +327,10 @@ func apidumpRunInternal(_ *cobra.Command, _ []string) error {
 		// The netns fields stay zero/false deliberately: this path uses only the
 		// downward-API IP comparison. The proc-based fallback needs access that
 		// standalone pcap does not otherwise require and adds no useful coverage.
-		OnHostNetwork: netns.PodHostNetwork(netns.HostNetworkInput{
+		OnHostNetwork: ebpf.PodHostNetwork(ebpf.HostNetworkInput{
 			PodIP:  os.Getenv("POSTMAN_K8S_POD_IP"),
 			HostIP: os.Getenv("POSTMAN_K8S_HOST_IP"),
-		}) == netns.OnHostNetwork,
+		}) == ebpf.OnHostNetwork,
 
 		// TODO: remove the SendWitnessPayloads flag once all existing users are migrated to new flag.
 		ReproMode: commonApidumpFlags.EnableReproMode || commonApidumpFlags.SendWitnessPayloads,
