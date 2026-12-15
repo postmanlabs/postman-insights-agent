@@ -371,7 +371,7 @@ func StartDaemonset(args DaemonsetArgs) error {
 	}
 	inode, err := readNetnsInode(1)
 	if err != nil {
-		printer.Warningf("Could not read the node's network namespace; host-network detection will fail open: %v\n", err)
+		printer.Warningf("Could not read the node's network namespace; pcap host-network detection will fail open, and HTTPS capture will be off while it is unknown: %v\n", err)
 	}
 	daemonsetRun.hostNetns = inode
 
@@ -398,6 +398,8 @@ func StartDaemonset(args DaemonsetArgs) error {
 			// without Java when its programs did not load (buildHTTPSArgs).
 			daemonsetRun.EBPFNodeCollector = nc
 			daemonsetRun.HTTPSLibraries = nc.Libraries()
+			// NodeCollector reads the node netns during initialization; use that
+			// value as the single source of truth for both capture paths.
 			daemonsetRun.hostNetns = nc.HostNetns()
 			printer.Infof("ebpf: node-scoped BPF collector initialised for %s (one loader for all pods on this node)\n",
 				daemonsetRun.HTTPSLibraries)
