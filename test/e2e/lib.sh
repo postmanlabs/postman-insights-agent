@@ -467,6 +467,30 @@ check_at_least() {
   explain_discovery_ttl "$svc" "$LOGS"
 }
 
+# Checks that a fixed string occurs in the third argument, or LOGS when it is
+# omitted. Prints PASS or FAIL and sets fail=1 on failure.
+check_present() {
+  local desc=$1 string=$2 logs=${3:-$LOGS}
+  if grep -qF -- "$string" <<<"$logs"; then
+    echo "  PASS  ${desc}"
+    return
+  fi
+  echo "  FAIL  ${desc}: not found in the agent logs"
+  fail=1
+}
+
+# Checks that a fixed string does not occur in the third argument, or LOGS when
+# it is omitted. Prints PASS or FAIL and sets fail=1 on failure.
+check_absent() {
+  local desc=$1 string=$2 logs=${3:-$LOGS}
+  if ! grep -qF -- "$string" <<<"$logs"; then
+    echo "  PASS  ${desc}"
+    return
+  fi
+  echo "  FAIL  ${desc}: unexpectedly found in the agent logs"
+  fail=1
+}
+
 # Prints why a service is not captured when the agent's log, the second
 # argument, says its discovery period ended: in discovery mode the backend
 # stops a service's capture then, until it is onboarded in Postman.
