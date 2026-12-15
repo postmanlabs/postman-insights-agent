@@ -81,8 +81,8 @@ func HTTPSCaptureFromFlags(enabled bool, names []string) (bool, Libraries) {
 const (
 	skipPodNetnsUnknown    = "its network namespace is unknown"
 	skipNodeNetnsUnknown   = "the node's network namespace is unknown"
-	skipHostNetwork        = "it is on the node's network (hostNetwork)"
-	skipHostNetworkUnknown = "it is not known whether it is on the node's network (hostNetwork)"
+	skipHostNetwork        = "it is on the host network (hostNetwork: true)"
+	skipHostNetworkUnknown = "it is not known whether it is on the host network (hostNetwork)"
 )
 
 // PodNetnsSkipReason returns why HTTPS capture cannot be confined to a pod in

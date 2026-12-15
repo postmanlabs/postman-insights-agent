@@ -325,7 +325,9 @@ func apidumpRunInternal(_ *cobra.Command, _ []string) error {
 		DockerExtensionMode:     dockerExtensionMode,
 		HealthCheckPort:         healthCheckPort,
 		DropNginxTraffic:        viper.GetBool("drop-nginx-traffic"),
-		// OwnNetns/InitNetns/RootPIDNamespace stay zero deliberately: enabling root-PID detection could wrongly skip capture on containerized nodes (kind/k3d).
+		// The netns fields stay zero/false deliberately: this path uses only the
+		// downward-API IP comparison. The proc-based fallback needs access that
+		// standalone pcap does not otherwise require and adds no useful coverage.
 		OnHostNetwork: netns.PodHostNetwork(netns.HostNetworkInput{
 			PodIP:  os.Getenv("POSTMAN_K8S_POD_IP"),
 			HostIP: os.Getenv("POSTMAN_K8S_HOST_IP"),

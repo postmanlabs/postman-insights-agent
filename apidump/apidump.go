@@ -975,6 +975,24 @@ func (a *apidump) Run() error {
 		}
 	}()
 
+	if args.OnHostNetwork {
+		podName := args.Tags[tags.XAkitaKubernetesPod]
+		daemonsetArgs, isDaemonset := args.DaemonsetArgs.Get()
+		if isDaemonset && podName == "" {
+			podName = daemonsetArgs.TraceTags[tags.XAkitaKubernetesPod]
+		}
+		printer.Stderr.Warningf("apidump: no capture for pod %s: it is on the host network, so its traffic cannot be distinguished from other host-network pods' traffic or the node's own\n", podName)
+		hostSkipped = true
+		if isDaemonset && daemonsetArgs.StopChan != nil {
+			<-daemonsetArgs.StopChan
+			return nil
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		<-ctx.Done()
+		return nil
+	}
+
 	// Lookup service *first* (if we are remote), so identity/auth failures
 	// surface before we touch packet capture.
 	err := a.LookupService()
@@ -999,19 +1017,6 @@ func (a *apidump) Run() error {
 	if daemonsetArgs, exists := a.DaemonsetArgs.Get(); exists {
 		targetNetworkNamespace = optionals.Some(daemonsetArgs.TargetNetworkNamespaceOpt)
 		stopChan = daemonsetArgs.StopChan
-	}
-
-	if args.OnHostNetwork {
-		printer.Stderr.Warningf("apidump: no capture for this pod: it is on the node's network, so its traffic cannot be distinguished from other pods on host network and other node processes\n")
-		hostSkipped = true
-		if stopChan != nil {
-			<-stopChan
-			return nil
-		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		<-ctx.Done()
-		return nil
 	}
 
 	// Get the interfaces to listen on.

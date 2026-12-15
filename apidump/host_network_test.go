@@ -28,6 +28,12 @@ func TestRun_OnHostNetworkTrue_WaitsWithoutCaptureOrFailureTelemetry(t *testing.
 	}
 	done := make(chan error, 1)
 	go func() { done <- newSession(&args).Run() }()
+
+	select {
+	case err := <-done:
+		t.Fatalf("Run() returned before the stop signal: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
 	stop <- errors.New("stop")
 
 	select {
@@ -43,6 +49,21 @@ func TestRun_OnHostNetworkTrue_WaitsWithoutCaptureOrFailureTelemetry(t *testing.
 	}
 	if len(categories) != 0 {
 		t.Fatalf("failure categories = %v, want none", categories)
+	}
+}
+
+func TestRun_OnHostNetworkTrueWithoutDaemonset_WaitsForSignal(t *testing.T) {
+	args := Args{
+		OnHostNetwork: true,
+		Interfaces:    []string{"no-such-interface"},
+	}
+	done := make(chan error, 1)
+	go func() { done <- newSession(&args).Run() }()
+
+	select {
+	case err := <-done:
+		t.Fatalf("Run() returned before a signal: %v", err)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 

@@ -59,8 +59,8 @@ type Capture struct {
 
 // Start loads the BPF programs. It fails when none of the libraries asked for
 // can be captured: the kernel lacks eBPF support, or only Java was asked for
-// and it is not available; and in a pod whose processes it cannot tell from
-// other pods' (StandaloneScope).
+// and it is not available; and in a pod whose traffic cannot be distinguished
+// from other pods' traffic or the node's own (StandaloneScope).
 //
 // Returns ErrUnsupported on platforms / builds without eBPF.
 func Start(load LoadArgs) (*Capture, error) {
@@ -74,12 +74,12 @@ func Start(load LoadArgs) (*Capture, error) {
 		hostNetwork = podHostNetwork(c.javaNetns)
 	}
 	ns, reason := StandaloneScope(inKubernetes, c.javaNetns, hostNetwork)
-	if inKubernetes && reason != "" && c.javaNetns != 0 && hostNetwork == netns.HostNetworkUnknown {
-		return nil, fmt.Errorf("ebpf: no HTTPS capture in this pod: %s, where its processes cannot be told from other pods' and the node's; "+
+	if reason == skipHostNetworkUnknown {
+		return nil, fmt.Errorf("ebpf: no HTTPS capture in this pod: %s, where its traffic cannot be distinguished from other pods' traffic or the node's own; "+
 			"set POSTMAN_K8S_POD_IP and POSTMAN_K8S_HOST_IP from the downward API (status.podIP and status.hostIP), as kube inject does", reason)
 	}
 	if reason != "" {
-		return nil, fmt.Errorf("ebpf: no HTTPS capture in this pod: %s, so its processes cannot be told from other pods' and the node's", reason)
+		return nil, fmt.Errorf("ebpf: no HTTPS capture in this pod: %s, so its traffic cannot be distinguished from other pods' traffic or the node's own", reason)
 	}
 	if ns != 0 {
 		c.openSSLNetns = ns

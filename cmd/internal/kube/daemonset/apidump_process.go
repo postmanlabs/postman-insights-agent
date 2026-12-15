@@ -123,7 +123,8 @@ func (d *Daemonset) StartApiDumpProcess(podUID types.UID) error {
 		// Prepend '/host' to network namespace, since '/proc' folder is mounted to '/host/proc'
 		networkNamespace = "/host" + networkNamespace
 
-		// An unknown netns disables HTTPS without disabling pcap.
+		// An unknown netns disables HTTPS without disabling pcap. Pcap-only users
+		// also pay this lookup's latency (up to netnsLookupTimeout) and warnings.
 		var netnsInode uint64
 		lookupCtx, cancelLookup := context.WithTimeout(context.Background(), netnsLookupTimeout)
 		inode, err := containerNetnsInode(lookupCtx, podArgs.StopChan, d.CRIClient.GetContainerPID, readNetnsInode,
@@ -215,10 +216,11 @@ func podOnHostNetwork(podNetns, hostNetns uint64) bool {
 // and the container's network-namespace inode.
 //
 // The pod is captured only in its own network namespace (ContainerNetnsInode),
-// from the node's libraries. When that namespace is not the pod's alone
-// (ebpf.PodNetnsSkipReason: unknown, or the node's for a hostNetwork pod),
-// HTTPS capture is off for the pod, so pcap keeps the TLS port: capturing
-// anyway would upload other pods' and the node's traffic as this pod's.
+// from the node's libraries. An unknown namespace disables HTTPS without
+// disabling pcap, which keeps the TLS port. A confirmed host-network pod also
+// gets no pcap capture, enforced separately by OnHostNetwork in apidump.Run.
+// Capturing anyway would upload other host-network pods' or the node's traffic
+// as this pod's.
 func buildHTTPSArgs(d *Daemonset, podArgs *PodArgs, netnsInode uint64) apidump.HTTPSCaptureArgs {
 	if !d.EnableHTTPSCapture {
 		return apidump.HTTPSCaptureArgs{Enabled: false}
@@ -232,7 +234,7 @@ func buildHTTPSArgs(d *Daemonset, podArgs *PodArgs, netnsInode uint64) apidump.H
 	}
 
 	if reason := ebpf.PodNetnsSkipReason(netnsInode, d.hostNetns); reason != "" {
-		printer.Warningf("HTTPS capture is off for pod %s: %s, so its processes cannot be told from other pods' and the node's\n",
+		printer.Warningf("HTTPS capture is off for pod %s: %s, so its traffic cannot be distinguished from other pods' traffic or the node's own\n",
 			podArgs.PodName, reason)
 		return apidump.HTTPSCaptureArgs{Enabled: false}
 	}
