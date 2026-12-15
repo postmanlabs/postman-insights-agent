@@ -123,27 +123,21 @@ func (d *Daemonset) StartApiDumpProcess(podUID types.UID) error {
 		// Prepend '/host' to network namespace, since '/proc' folder is mounted to '/host/proc'
 		networkNamespace = "/host" + networkNamespace
 
-		// Resolve the container's network-namespace inode, which HTTPS capture
-		// is confined to. Without it buildHTTPSArgs turns HTTPS capture off for
-		// the pod; HTTP/pcap capture is unaffected. A stop of the pod's capture
-		// during the lookup (the pod deleted, the DaemonSet shutting down) ends
-		// it before capture starts.
+		// An unknown netns disables HTTPS without disabling pcap.
 		var netnsInode uint64
-		if d.EnableHTTPSCapture {
-			lookupCtx, cancelLookup := context.WithTimeout(context.Background(), netnsLookupTimeout)
-			inode, err := containerNetnsInode(lookupCtx, podArgs.StopChan, d.CRIClient.GetContainerPID, readNetnsInode,
-				podArgs.ContainerUUID, netnsLookupInterval)
-			cancelLookup()
-			var stopped netnsLookupStopped
-			switch {
-			case errors.As(err, &stopped):
-				printer.Infof("Received external stop signal for pod %s before capture started, error: %v\n", podArgs.PodName, stopped.stopErr)
-				return nil
-			case err != nil:
-				printer.Warningf("ebpf: could not read the network namespace of pod %s within %s: %v\n", podArgs.PodName, netnsLookupTimeout, err)
-			default:
-				netnsInode = inode
-			}
+		lookupCtx, cancelLookup := context.WithTimeout(context.Background(), netnsLookupTimeout)
+		inode, err := containerNetnsInode(lookupCtx, podArgs.StopChan, d.CRIClient.GetContainerPID, readNetnsInode,
+			podArgs.ContainerUUID, netnsLookupInterval)
+		cancelLookup()
+		var stopped netnsLookupStopped
+		switch {
+		case errors.As(err, &stopped):
+			printer.Infof("Received external stop signal for pod %s before capture started, error: %v\n", podArgs.PodName, stopped.stopErr)
+			return nil
+		case err != nil:
+			printer.Warningf("Could not read the network namespace of pod %s within %s: %v\n", podArgs.PodName, netnsLookupTimeout, err)
+		default:
+			netnsInode = inode
 		}
 
 		// Capture-liveness handle for this target. Written by the capture path via
@@ -176,6 +170,7 @@ func (d *Daemonset) StartApiDumpProcess(podUID types.UID) error {
 			WorkloadName:            podArgs.WorkloadName,
 			WorkloadType:            podArgs.WorkloadType,
 			Labels:                  podArgs.Labels,
+			OnHostNetwork:           podOnHostNetwork(netnsInode, d.hostNetns),
 			HTTPS:                   buildHTTPSArgs(d, podArgs, netnsInode),
 			DaemonsetArgs: optionals.Some(apidump.DaemonsetArgs{
 				TargetNetworkNamespaceOpt: networkNamespace,
@@ -211,6 +206,10 @@ func (d *Daemonset) StartApiDumpProcess(podUID types.UID) error {
 	return nil
 }
 
+func podOnHostNetwork(podNetns, hostNetns uint64) bool {
+	return podNetns != 0 && hostNetns != 0 && podNetns == hostNetns
+}
+
 // buildHTTPSArgs constructs the apidump.HTTPSCaptureArgs for a per-pod
 // apidump.Run() call from the DaemonSet-level HTTPS config, the pod metadata,
 // and the container's network-namespace inode.
@@ -232,7 +231,7 @@ func buildHTTPSArgs(d *Daemonset, podArgs *PodArgs, netnsInode uint64) apidump.H
 		return apidump.HTTPSCaptureArgs{Enabled: false}
 	}
 
-	if reason := ebpf.PodNetnsSkipReason(netnsInode, d.httpsHostNetns); reason != "" {
+	if reason := ebpf.PodNetnsSkipReason(netnsInode, d.hostNetns); reason != "" {
 		printer.Warningf("HTTPS capture is off for pod %s: %s, so its processes cannot be told from other pods' and the node's\n",
 			podArgs.PodName, reason)
 		return apidump.HTTPSCaptureArgs{Enabled: false}

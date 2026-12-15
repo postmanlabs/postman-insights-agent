@@ -16,6 +16,7 @@ import (
 	"github.com/postmanlabs/postman-insights-agent/ebpf/jvm"
 	"github.com/postmanlabs/postman-insights-agent/ebpf/loader"
 	"github.com/postmanlabs/postman-insights-agent/ebpf/uprobes"
+	"github.com/postmanlabs/postman-insights-agent/netns"
 	"github.com/postmanlabs/postman-insights-agent/printer"
 )
 
@@ -68,21 +69,21 @@ func Start(load LoadArgs) (*Capture, error) {
 	// all when that namespace is not the pod's alone (StandaloneScope). Java
 	// is confined to the agent's netns anyway, so it needs it known.
 	inKubernetes := os.Getenv("KUBERNETES_SERVICE_HOST") != ""
-	hostNetwork := HostNetworkUnknown
+	hostNetwork := netns.HostNetworkUnknown
 	if inKubernetes {
 		hostNetwork = podHostNetwork(c.javaNetns)
 	}
-	netns, reason := StandaloneScope(inKubernetes, c.javaNetns, hostNetwork)
-	if reason == skipHostNetworkUnknown {
+	ns, reason := StandaloneScope(inKubernetes, c.javaNetns, hostNetwork)
+	if inKubernetes && reason != "" && c.javaNetns != 0 && hostNetwork == netns.HostNetworkUnknown {
 		return nil, fmt.Errorf("ebpf: no HTTPS capture in this pod: %s, where its processes cannot be told from other pods' and the node's; "+
 			"set POSTMAN_K8S_POD_IP and POSTMAN_K8S_HOST_IP from the downward API (status.podIP and status.hostIP), as kube inject does", reason)
 	}
 	if reason != "" {
 		return nil, fmt.Errorf("ebpf: no HTTPS capture in this pod: %s, so its processes cannot be told from other pods' and the node's", reason)
 	}
-	if netns != 0 {
-		c.openSSLNetns = netns
-		printer.Stderr.Infof("ebpf: HTTPS capture confined to this pod's network namespace (inode=%d)\n", netns)
+	if ns != 0 {
+		c.openSSLNetns = ns
+		printer.Stderr.Infof("ebpf: HTTPS capture confined to this pod's network namespace (inode=%d)\n", ns)
 	}
 	if load.EnableJava && c.javaNetns == 0 {
 		printer.Stderr.Warningf("ebpf: Java HTTPS capture disabled: the agent's network namespace is unknown\n")
@@ -120,14 +121,18 @@ func Start(load LoadArgs) (*Capture, error) {
 }
 
 // podHostNetwork tells whether the agent's pod, whose network namespace is
-// ownNetns, is on the node's network (PodHostNetwork).
-func podHostNetwork(ownNetns uint64) HostNetwork {
+// ownNetns, is on the node's network.
+func podHostNetwork(ownNetns uint64) netns.HostNetwork {
 	// Kernel threads are visible only in the root PID namespace; PID 2 is
 	// kthreadd there.
 	comm, err := os.ReadFile("/proc/2/comm")
-	rootPIDNamespace := err == nil && strings.TrimSpace(string(comm)) == "kthreadd"
-	return PodHostNetwork(os.Getenv("POSTMAN_K8S_POD_IP"), os.Getenv("POSTMAN_K8S_HOST_IP"),
-		ownNetns, netnsInodeAt("/proc/1/ns/net"), rootPIDNamespace)
+	return netns.PodHostNetwork(netns.HostNetworkInput{
+		PodIP:            os.Getenv("POSTMAN_K8S_POD_IP"),
+		HostIP:           os.Getenv("POSTMAN_K8S_HOST_IP"),
+		OwnNetns:         ownNetns,
+		InitNetns:        netnsInodeAt("/proc/1/ns/net"),
+		RootPIDNamespace: err == nil && strings.TrimSpace(string(comm)) == "kthreadd",
+	})
 }
 
 // Libraries returns the TLS libraries c captures from.

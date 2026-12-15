@@ -337,6 +337,10 @@ type Args struct {
 	// Requires a build with the `insights_bpf` tag on Linux. Stubbed elsewhere.
 	HTTPS HTTPSCaptureArgs
 
+	// OnHostNetwork is true only when the pod is confirmed to share the node's
+	// network namespace. Unknown must not disable capture.
+	OnHostNetwork bool
+
 	// Discovery mode fields: when DiscoveryMode is true, the agent registers the
 	// service with the backend via RegisterDiscoveredService before starting capture.
 	DiscoveryMode bool
@@ -948,11 +952,11 @@ func (a *apidump) Run() error {
 	// checkpoint updates categorize every early-return site without having to
 	// annotate each one individually.
 	lastCheckpoint := "service_lookup"
-	// An intentional skip (ingestion disabled by the backend) is not a startup
-	// failure, so it must not emit apidump_start_failed.
+	// Intentional skips are not startup failures.
 	ingestSkipped := false
+	hostSkipped := false
 	defer func() {
-		if !startupSucceeded && !ingestSkipped {
+		if !startupSucceeded && !ingestSkipped && !hostSkipped {
 			args.reportTelemetryEvent("apidump_start_failed")
 			args.setFailureCategory(lastCheckpoint)
 		}
@@ -976,12 +980,25 @@ func (a *apidump) Run() error {
 	}
 
 	var (
-		targetNetworkNamespace   optionals.Optional[string]
-		daemonSetProcessStopChan <-chan error
+		targetNetworkNamespace optionals.Optional[string]
+		stopChan               <-chan error
 	)
 	if daemonsetArgs, exists := a.DaemonsetArgs.Get(); exists {
 		targetNetworkNamespace = optionals.Some(daemonsetArgs.TargetNetworkNamespaceOpt)
-		daemonSetProcessStopChan = daemonsetArgs.StopChan
+		stopChan = daemonsetArgs.StopChan
+	}
+
+	if args.OnHostNetwork {
+		printer.Stderr.Warningf("apidump: no capture for this pod: it is on the node's network, so its traffic cannot be distinguished from other pods on host network and other node processes\n")
+		hostSkipped = true
+		if stopChan != nil {
+			<-stopChan
+			return nil
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		<-ctx.Done()
+		return nil
 	}
 
 	// Get the interfaces to listen on.
@@ -1656,7 +1673,7 @@ func (a *apidump) Run() error {
 						printer.Stderr.Errorf("Encountered an error on interface %s.  Error: %s\n", interfaceErr.interfaceName, interfaceErr.err.Error())
 						break DoneWaitingForSignal
 					}
-				case externalStopError := <-daemonSetProcessStopChan:
+				case externalStopError := <-stopChan:
 					printer.Stderr.Infof("Received external stop signal, error: %v\n", externalStopError)
 					break DoneWaitingForSignal
 				case <-discoveryTTLExpired:
