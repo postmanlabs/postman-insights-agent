@@ -80,9 +80,8 @@ type Daemonset struct {
 	// HTTPSLibraries are the TLS libraries the node captures from: those
 	// asked for, without Java when its programs did not load.
 	HTTPSLibraries ebpf.Libraries
-	// httpsHostNetns is the node's network namespace inode, for
-	// ebpf.PodNetnsSkipReason.
-	httpsHostNetns uint64
+	// hostNetns is the node's network namespace inode, or 0 when unknown.
+	hostNetns uint64
 
 	// EBPFNodeCollector is a node-scoped shared eBPF collector initialised once
 	// per agent pod when EnableHTTPSCapture is true. Nil when HTTPS capture is
@@ -369,6 +368,12 @@ func StartDaemonset(args DaemonsetArgs) error {
 		daemonsetRun.PodFilter = podFilter
 		printer.Infof("Discovery mode enabled. Using DaemonSet-level API key.\n")
 	}
+	inode, err := readNetnsInode(1)
+	if err != nil {
+		printer.Warningf("Could not read the node's network namespace; host-network detection will fail open: %v\n", err)
+	}
+	daemonsetRun.hostNetns = inode
+
 	// Initialise a shared NodeCollector once per agent pod when HTTPS capture
 	// is enabled. This loads the eBPF programs exactly once for all pods on
 	// this node, instead of once per monitored pod.
@@ -392,7 +397,7 @@ func StartDaemonset(args DaemonsetArgs) error {
 			// without Java when its programs did not load (buildHTTPSArgs).
 			daemonsetRun.EBPFNodeCollector = nc
 			daemonsetRun.HTTPSLibraries = nc.Libraries()
-			daemonsetRun.httpsHostNetns = nc.HostNetns()
+			daemonsetRun.hostNetns = nc.HostNetns()
 			printer.Infof("ebpf: node-scoped BPF collector initialised for %s (one loader for all pods on this node)\n",
 				daemonsetRun.HTTPSLibraries)
 		}
