@@ -1,9 +1,10 @@
 # shellcheck shell=bash
 # Shared steps of the end-to-end scripts (deploy-*-service.sh), sourced by
-# them; not run on its own. Each script deploys the production DaemonSet
-# (kube run --enable-https-capture, agent-daemonset-prod.yaml) and its own
-# services into the test-apps namespace, sends requests from the test-clients
-# namespace, and checks the agent's ebpf-stats lines.
+# them; not run on its own. Each script deploys the agent as customers do,
+# from the published eBPF DaemonSet manifest (test/e2e/agent: kube run
+# --repro-mode --enable-https-capture, with discovery mode added), and its
+# own services into the test-apps namespace, sends requests from the
+# test-clients namespace, and checks the agent's ebpf-stats lines.
 #
 # Where they run, set in the environment:
 #   POSTMAN_ENV               required: the Postman backend the agent sends
@@ -26,6 +27,11 @@
 #                             ones). On another cluster they build nothing:
 #                             the refs must name images the nodes can pull,
 #                             pushed beforehand.
+#   AGENT_MANIFEST            a DaemonSet manifest to deploy the agent from
+#                             instead of the published copy in
+#                             test/e2e/agent, for example a changed one not
+#                             published yet; the e2e args, env and labels are
+#                             added to it the same way.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CERT_DIR="$REPO_ROOT/test/e2e/certs"
@@ -39,7 +45,11 @@ NS=test-apps
 # Clients run outside the monitored namespace, so the counters checked count
 # only the services' traffic, not the clients' own.
 CLIENT_NS=test-clients
-AGENT_NS=postman-insights
+# The agent's resources, named as in the published manifest.
+AGENT_NS=postman-insights-namespace
+AGENT_POD_SELECTOR=name=postman-insights-agent
+AGENT_CLUSTER_ROLE=postman-insights-read-only-role
+AGENT_CLUSTER_ROLE_BINDING=postman-insights-view-all-resources-binding
 # The label the scripts put on every namespace and cluster-scoped resource
 # they create, and on the agent DaemonSet. teardown.sh removes only what
 # carries it, and outside kind the scripts refuse to take over a resource
@@ -135,8 +145,25 @@ use_cluster() {
   if [[ -z "$KIND_CLUSTER" ]]; then
     echo "==> Not a kind cluster: building nothing, the nodes pull the image refs given"
   fi
+  remove_old_agent
   check_cluster_is_free
   stop_agent
+}
+
+# Removes the agent of earlier versions of the scripts, which deployed it
+# under other names (namespace postman-insights, ClusterRole and
+# ClusterRoleBinding postman-insights-agent): left running, it would capture
+# the test services next to this run's agent. Only what carries the
+# E2E_LABEL label, or on kind what has those names.
+remove_old_agent() {
+  local res
+  for res in namespace/postman-insights clusterrole/postman-insights-agent \
+    clusterrolebinding/postman-insights-agent; do
+    if read_owner "$res" && [[ "$OWNER" == true || -n "$KIND_CLUSTER" ]]; then
+      echo "==> Removing ${res}, from an earlier version of the scripts"
+      kubectl delete "$res" --wait=true
+    fi
+  done
 }
 
 # Sets OWNER to the E2E_LABEL label of a resource ("" when it has none), or
@@ -161,8 +188,8 @@ stop_agent() {
   read_owner -n "$AGENT_NS" daemonset/postman-insights-agent || return 0
   echo "==> Stopping the agent of an earlier run until the services are up"
   kubectl delete daemonset -n "$AGENT_NS" postman-insights-agent --wait=true
-  if [[ -n "$(kubectl get pods -n "$AGENT_NS" -l app=postman-insights-agent -o name)" ]]; then
-    kubectl wait --for=delete pod -n "$AGENT_NS" -l app=postman-insights-agent --timeout=120s
+  if [[ -n "$(kubectl get pods -n "$AGENT_NS" -l "$AGENT_POD_SELECTOR" -o name)" ]]; then
+    kubectl wait --for=delete pod -n "$AGENT_NS" -l "$AGENT_POD_SELECTOR" --timeout=120s
   fi
 }
 
@@ -204,7 +231,7 @@ check_cluster_is_free() {
   fi
   [[ -n "$KIND_CLUSTER" ]] && return
   for res in "namespace/${NS}" "namespace/${CLIENT_NS}" "namespace/${AGENT_NS}" \
-    clusterrole/postman-insights-agent clusterrolebinding/postman-insights-agent; do
+    "clusterrole/${AGENT_CLUSTER_ROLE}" "clusterrolebinding/${AGENT_CLUSTER_ROLE_BINDING}"; do
     if read_owner "$res" && [[ "$OWNER" != true ]]; then
       foreign+=" ${res}"
     fi
@@ -276,27 +303,51 @@ render_manifest() {
     "$file"
 }
 
-# Deploys the production DaemonSet, so that it starts after the services, and
+# Prints the agent's manifest: test/e2e/agent rendered with kustomize, the
+# published copy replaced by AGENT_MANIFEST when it is set, with the image
+# set by render_manifest.
+render_agent() {
+  local dir="$REPO_ROOT/test/e2e/agent" tmp rc=0
+  tmp=$(mktemp -d)
+  if [[ -n "${AGENT_MANIFEST:-}" ]]; then
+    if [[ ! -f "$AGENT_MANIFEST" ]]; then
+      echo "ERROR: AGENT_MANIFEST=${AGENT_MANIFEST} is not a file." >&2
+      rm -rf "$tmp"
+      exit 1
+    fi
+    # kustomize reads only files under its directory, so a copy of it.
+    mkdir "$tmp/agent"
+    cp "$dir"/*.yaml "$tmp/agent/"
+    cp "$AGENT_MANIFEST" "$tmp/agent/published-daemonset-ebpf.yaml"
+    dir="$tmp/agent"
+  fi
+  command kubectl kustomize "$dir" >"$tmp/agent.yaml" &&
+    render_manifest "$tmp/agent.yaml" "$AGENT_IMAGE" || rc=$?
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+# Deploys the agent DaemonSet, so that it starts after the services, and
 # waits for it. Call it after the services are up. use_cluster has stopped
 # the agent of an earlier run, so the DaemonSet is created anew; one that
 # exists anyway is restarted, which a DaemonSet just created must not be: its
 # first pods would still be terminating beside their replacements.
 deploy_agent() {
   local existed
-  echo "==> Agent DaemonSet (kube run --enable-https-capture)"
+  echo "==> Agent DaemonSet (published manifest${AGENT_MANIFEST:+ replaced by ${AGENT_MANIFEST}}, with discovery mode)"
   existed=$(kubectl get daemonset -n "$AGENT_NS" postman-insights-agent --ignore-not-found -o name)
   claim_namespace "$AGENT_NS"
   kubectl create secret generic postman-insights-creds \
-    --namespace postman-insights \
+    --namespace "$AGENT_NS" \
     --from-literal=api-key="${POSTMAN_INSIGHTS_API_KEY}" \
     --dry-run=client -o yaml | kubectl apply -f -
   # The backend and the cluster name, read by the DaemonSet's environment.
   kubectl create configmap postman-insights-e2e \
-    --namespace postman-insights \
+    --namespace "$AGENT_NS" \
     --from-literal=postman-env="${POSTMAN_ENV}" \
     --from-literal=cluster-name="${INSIGHTS_CLUSTER_NAME}" \
     --dry-run=client -o yaml | kubectl apply -f -
-  render_manifest "$REPO_ROOT/test/e2e/agent-daemonset-prod.yaml" "$AGENT_IMAGE" | kubectl apply -f -
+  render_agent | kubectl apply -f -
   if [[ -n "$existed" ]]; then
     kubectl rollout restart -n "$AGENT_NS" daemonset/postman-insights-agent
   fi
@@ -359,7 +410,7 @@ collect_logs() {
   for node in $nodes; do
     # Newest first is not available, so oldest first and the last one: a
     # pod replaced by a rollout may still be terminating on the node.
-    agents=$(kubectl get pods -n "$AGENT_NS" -l app=postman-insights-agent \
+    agents=$(kubectl get pods -n "$AGENT_NS" -l "$AGENT_POD_SELECTOR" \
       --field-selector "spec.nodeName=${node}" --sort-by=.metadata.creationTimestamp \
       -o jsonpath='{.items[*].metadata.name}')
     if [[ -z "$agents" ]]; then
