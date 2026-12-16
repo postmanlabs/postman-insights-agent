@@ -27,6 +27,7 @@ package ebpf
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -142,13 +143,14 @@ func NewNodeCollector(cfg NodeCollectorConfig) (*NodeCollector, error) {
 
 	// Without the node's own netns, a hostNetwork pod's netns cannot be told
 	// from a pod's own, so Java would capture, and control the JVMs of, every
-	// host-network workload as that pod's. Reading PID 1's needs SYS_PTRACE.
+	// host-network workload as that pod's. Reading the node's PID 1 needs
+	// SYS_PTRACE.
 	askedFor := Libraries{OpenSSL: !cfg.DisableOpenSSL, Java: cfg.EnableJava}
 	hostNetns := hostNetnsInode()
 	if cfg.EnableJava && hostNetns == 0 {
 		printer.Stderr.Warningf("ebpf: Java HTTPS capture is off: the node's network namespace " +
-			"(/proc/1/ns/net) cannot be read, so host-network pods cannot be told apart; " +
-			"the agent needs hostPID and the SYS_PTRACE capability\n")
+			"(/host/proc/1/ns/net, or /proc/1/ns/net without a host proc mount) cannot be read, " +
+			"so host-network pods cannot be told apart; the agent needs SYS_PTRACE\n")
 		cfg.EnableJava = false
 	}
 
@@ -208,12 +210,18 @@ func NewNodeCollector(cfg NodeCollectorConfig) (*NodeCollector, error) {
 	return nc, nil
 }
 
-// hostNetnsInode returns the network-namespace inode of PID 1 as the agent
-// sees it. With hostPID (the DaemonSet) that is the node's init, whose netns
-// hostNetwork pods share; in kind it is the node container's. Without hostPID
-// it is the agent pod's own netns, which is never a monitored pod's.
-// A variable for tests.
-var hostNetnsInode = func() uint64 { return netnsInodeAt("/proc/1/ns/net") }
+// hostNetnsInode returns the network-namespace inode of the node's PID 1 by
+// stat-ing /host/proc/1/ns/net when the DaemonSet bind-mounts the root /proc
+// there, or /proc/1/ns/net outside a DaemonSet. It returns 0 when the inode
+// cannot be read. A variable for tests.
+var hostNetnsInode = func() uint64 {
+	// The DaemonSet bind-mounts the node's /proc at /host/proc; without it, /proc/1 is the agent's own view.
+	procRoot := "/proc"
+	if _, err := os.Stat("/host/proc/self"); err == nil {
+		procRoot = "/host/proc"
+	}
+	return netnsInodeAt(filepath.Join(procRoot, "1", "ns", "net"))
+}
 
 // netnsInodeAt returns the inode of the network namespace at path (a
 // /proc/<pid>/ns/net), or 0.

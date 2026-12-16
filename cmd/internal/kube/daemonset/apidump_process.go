@@ -123,22 +123,25 @@ func (d *Daemonset) StartApiDumpProcess(podUID types.UID) error {
 		// Prepend '/host' to network namespace, since '/proc' folder is mounted to '/host/proc'
 		networkNamespace = "/host" + networkNamespace
 
-		// An unknown netns disables HTTPS without disabling pcap. Pcap-only users
-		// also pay this lookup's latency (up to netnsLookupTimeout) and warnings.
+		// Skip this HTTPS-only lookup when the pod spec confirms host networking
+		// or HTTPS capture is disabled; it can otherwise delay capture startup.
 		var netnsInode uint64
-		lookupCtx, cancelLookup := context.WithTimeout(context.Background(), netnsLookupTimeout)
-		inode, err := containerNetnsInode(lookupCtx, podArgs.StopChan, d.CRIClient.GetContainerPID, readNetnsInode,
-			podArgs.ContainerUUID, netnsLookupInterval)
-		cancelLookup()
-		var stopped netnsLookupStopped
-		switch {
-		case errors.As(err, &stopped):
-			printer.Infof("Received external stop signal for pod %s before capture started, error: %v\n", podArgs.PodName, stopped.stopErr)
-			return nil
-		case err != nil:
-			printer.Warningf("Could not read the network namespace of pod %s within %s: %v\n", podArgs.PodName, netnsLookupTimeout, err)
-		default:
-			netnsInode = inode
+		if d.EnableHTTPSCapture && !podArgs.HostNetwork {
+			// An unknown netns disables HTTPS without disabling pcap.
+			lookupCtx, cancelLookup := context.WithTimeout(context.Background(), netnsLookupTimeout)
+			inode, err := containerNetnsInode(lookupCtx, podArgs.StopChan, d.CRIClient.GetContainerPID, readNetnsInode,
+				podArgs.ContainerUUID, netnsLookupInterval)
+			cancelLookup()
+			var stopped netnsLookupStopped
+			switch {
+			case errors.As(err, &stopped):
+				printer.Infof("Received external stop signal for pod %s before capture started, error: %v\n", podArgs.PodName, stopped.stopErr)
+				return nil
+			case err != nil:
+				printer.Warningf("Could not read the network namespace of pod %s within %s: %v\n", podArgs.PodName, netnsLookupTimeout, err)
+			default:
+				netnsInode = inode
+			}
 		}
 
 		// Capture-liveness handle for this target. Written by the capture path via
@@ -184,8 +187,11 @@ func (d *Daemonset) StartApiDumpProcess(podUID types.UID) error {
 				SetResolvedService: func(serviceID, serviceName string) {
 					d.Coverage.SetResolvedService(string(podUID), serviceID, serviceName)
 				},
-				SetTrackingUser:   func(userID, teamID string) { d.Coverage.SetTrackingUser(string(podUID), userID, teamID) },
-				SetCaptureMode:    func(mode string) { d.Coverage.SetCaptureMode(string(podUID), mode) },
+				SetTrackingUser: func(userID, teamID string) { d.Coverage.SetTrackingUser(string(podUID), userID, teamID) },
+				SetCaptureMode:  func(mode string) { d.Coverage.SetCaptureMode(string(podUID), mode) },
+				SetHostNetworkSkipped: func(reason string) {
+					d.observeCoverageByUID(string(podUID), CoverageHostNetworkSkipped, reason)
+				},
 				RecordPcapMessage: activity.RecordPcapMessage,
 				RecordEBPFMessage: activity.RecordEBPFMessage,
 				UploadReporter:    targetUploadReporter{coverage: d.Coverage, podUID: string(podUID)},
@@ -232,6 +238,13 @@ func buildHTTPSArgs(d *Daemonset, podArgs *PodArgs, netnsInode uint64) apidump.H
 	// If initialisation failed at startup, do not fall back to per-pod
 	// ebpf.Collect() — that would reload BPF programs once per monitored pod.
 	if d.EBPFNodeCollector == nil {
+		return apidump.HTTPSCaptureArgs{Enabled: false}
+	}
+
+	// No warning here: Run() already logs the accurate host-network reason.
+	// netnsInode is 0 in this case (the lookup it needs is skipped above), so
+	// PodNetnsSkipReason below would otherwise report it as merely unknown.
+	if podArgs.HostNetwork {
 		return apidump.HTTPSCaptureArgs{Enabled: false}
 	}
 

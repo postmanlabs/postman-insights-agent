@@ -24,7 +24,6 @@ func TestPodOnHostNetwork_NetnsComparisonOrPodSpec(t *testing.T) {
 		{name: "differentNetns_ReturnsFalse", podNetns: 100, hostNetns: 101},
 		{name: "podSpecHostNetworkTrue_NetnsUnknown_ReturnsTrue", podSpecHostNetwork: true, want: true},
 		{name: "podSpecHostNetworkTrue_NetnsDiffer_ReturnsTrue", podNetns: 100, hostNetns: 101, podSpecHostNetwork: true, want: true},
-		{name: "podSpecHostNetworkFalse_NetnsMatch_ReturnsTrue", podNetns: 100, hostNetns: 100, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := podOnHostNetwork(tc.podNetns, tc.hostNetns, tc.podSpecHostNetwork); got != tc.want {

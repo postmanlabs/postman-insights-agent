@@ -211,6 +211,7 @@ func TestEvictTerminalReclaimsNeverMonitoredTargets(t *testing.T) {
 		{"config_failed", CoveragePodConfigurationFailed, "configuration_error"},
 		{"pod_stopped", CoveragePodStopped, "terminated"},
 		{"pod_failed", CoveragePodFailed, "pod_phase_failed"},
+		{"host_network_skipped", CoverageHostNetworkSkipped, "host_network"},
 	}
 
 	for _, tc := range cases {
