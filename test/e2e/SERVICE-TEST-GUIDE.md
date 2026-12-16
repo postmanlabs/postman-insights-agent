@@ -75,9 +75,9 @@ On a cluster of several nodes, the scripts read the log of the agent pod on each
 The scripts label everything they create (the namespaces `test-apps`, `test-clients` and `postman-insights-namespace`, the agent's ClusterRole `postman-insights-read-only-role`, ClusterRoleBinding `postman-insights-view-all-resources-binding` and DaemonSet) with `postman-insights-e2e=true`, and refuse to run where they would collide with something else:
 
 - another Postman Insights agent DaemonSet in the cluster (its image is `postman-insights-agent`, or it runs `kube run`), since two agents on a node would both capture the test services and both attach Java agents;
-- outside kind, any of those resources existing without the label, which the scripts would otherwise take over.
+- any of those resources existing without the label, which the scripts would otherwise take over.
 
-On kind, unlabelled resources of those names are taken to be from an earlier version of the scripts.
+On kind, unlabelled `test-apps` and `test-clients` namespaces are taken to be from an earlier version of the scripts; the agent's resources need the label there too, since an unlabelled one is an agent applied by hand.
 The scripts also remove the agent that earlier versions of them deployed (the namespace `postman-insights`, and the ClusterRole and ClusterRoleBinding `postman-insights-agent`).
 
 ### Clean up

@@ -127,6 +127,10 @@ restore_context() {
 # that does not exist, sets KIND_CLUSTER and INSIGHTS_CLUSTER_NAME, and
 # checks the cluster has room for the test (check_cluster_is_free).
 use_cluster() {
+  if [[ -n "${AGENT_MANIFEST:-}" && ! -f "$AGENT_MANIFEST" ]]; then
+    echo "ERROR: AGENT_MANIFEST=${AGENT_MANIFEST} is not a file." >&2
+    exit 1
+  fi
   if ! find_cluster; then
     echo "==> Creating kind cluster ${KIND_CLUSTER}"
     kind_keeping_context create cluster --name "$KIND_CLUSTER" --config "$REPO_ROOT/test/e2e/kind/cluster.yaml"
@@ -199,12 +203,14 @@ stop_agent() {
 #   postman-insights-agent, or a container running `kube run`), since two
 #   agents on a node would both capture the test services and both attach
 #   Java agents to their JVMs;
-# - outside kind, any of the resources the scripts create (the namespaces,
-#   the agent's ClusterRole, ClusterRoleBinding and DaemonSet) existing
-#   without the E2E_LABEL label: applying would take it over, and
-#   teardown.sh would then delete it.
-# On kind, unlabelled resources of the scripts' names are taken to be from
-# an earlier version of the scripts, which did not label them.
+# - any of the resources the scripts create (the namespaces, the agent's
+#   ClusterRole, ClusterRoleBinding and DaemonSet) existing without the
+#   E2E_LABEL label: applying would take it over, and teardown.sh would then
+#   delete it.
+# On kind, unlabelled test-apps and test-clients namespaces are taken to be
+# from an earlier version of the scripts, which did not label them. The
+# agent's resources have the published manifest's names, which no earlier
+# version used, so unlabelled ones are an agent applied by hand, on kind too.
 check_cluster_is_free() {
   local daemonsets id label spec words others="" res foreign=""
   local kube_run=' (kube|k8s|kubernetes) run '
@@ -213,7 +219,7 @@ check_cluster_is_free() {
   # would shift the fields of a DaemonSet without the label.
   while IFS='|' read -r id label spec; do
     [[ -z "$id" ]] && continue
-    if [[ "$id" == "${AGENT_NS}/postman-insights-agent" && ("$label" == true || -n "$KIND_CLUSTER") ]]; then
+    if [[ "$id" == "${AGENT_NS}/postman-insights-agent" && "$label" == true ]]; then
       continue
     fi
     # The containers' images, commands and arguments as one list of words, so
@@ -229,9 +235,10 @@ check_cluster_is_free() {
     echo "       Two agents on a node would both capture the test services. Remove it, or test in another cluster." >&2
     exit 1
   fi
-  [[ -n "$KIND_CLUSTER" ]] && return
-  for res in "namespace/${NS}" "namespace/${CLIENT_NS}" "namespace/${AGENT_NS}" \
-    "clusterrole/${AGENT_CLUSTER_ROLE}" "clusterrolebinding/${AGENT_CLUSTER_ROLE_BINDING}"; do
+  local -a owned=("namespace/${AGENT_NS}" "clusterrole/${AGENT_CLUSTER_ROLE}"
+    "clusterrolebinding/${AGENT_CLUSTER_ROLE_BINDING}")
+  [[ -z "$KIND_CLUSTER" ]] && owned+=("namespace/${NS}" "namespace/${CLIENT_NS}")
+  for res in "${owned[@]}"; do
     if read_owner "$res" && [[ "$OWNER" != true ]]; then
       foreign+=" ${res}"
     fi
@@ -304,28 +311,23 @@ render_manifest() {
 }
 
 # Prints the agent's manifest: test/e2e/agent rendered with kustomize, the
-# published copy replaced by AGENT_MANIFEST when it is set, with the image
-# set by render_manifest.
-render_agent() {
-  local dir="$REPO_ROOT/test/e2e/agent" tmp rc=0
+# published copy replaced by AGENT_MANIFEST when it is set (use_cluster has
+# checked it is a file), with the image set by render_manifest. A subshell,
+# so the temporary directory is removed also when render_manifest exits.
+render_agent() (
+  local dir="$REPO_ROOT/test/e2e/agent" tmp
   tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
   if [[ -n "${AGENT_MANIFEST:-}" ]]; then
-    if [[ ! -f "$AGENT_MANIFEST" ]]; then
-      echo "ERROR: AGENT_MANIFEST=${AGENT_MANIFEST} is not a file." >&2
-      rm -rf "$tmp"
-      exit 1
-    fi
     # kustomize reads only files under its directory, so a copy of it.
     mkdir "$tmp/agent"
     cp "$dir"/*.yaml "$tmp/agent/"
     cp "$AGENT_MANIFEST" "$tmp/agent/published-daemonset-ebpf.yaml"
     dir="$tmp/agent"
   fi
-  command kubectl kustomize "$dir" >"$tmp/agent.yaml" &&
-    render_manifest "$tmp/agent.yaml" "$AGENT_IMAGE" || rc=$?
-  rm -rf "$tmp"
-  return "$rc"
-}
+  command kubectl kustomize "$dir" >"$tmp/agent.yaml"
+  render_manifest "$tmp/agent.yaml" "$AGENT_IMAGE"
+)
 
 # Deploys the agent DaemonSet, so that it starts after the services, and
 # waits for it. Call it after the services are up. use_cluster has stopped
