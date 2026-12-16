@@ -192,14 +192,10 @@ func poll(pollingInterval time.Duration) error {
 		history.Dequeue()
 	}
 
-	// Clear VM high-water mark.
-	if f, err := os.Open(clearRefsFile); err != nil {
-		log("Failed to clear VmHWM.  Memory usage telemetry will report the high-water mark as computed by /proc/self/status.\n")
-	} else {
-		defer f.Close()
-		if _, err := f.Write([]byte(clearRefsCode)); err != nil {
-			log("Failed to clear VmHWM.  Memory usage telemetry will report the high-water mark as computed by /proc/self/status.\n")
-		}
+	// Clear VM high-water mark, so the next poll's VmHWM is the peak since
+	// this one.
+	if err := clearVmHWM(); err != nil {
+		log("Failed to clear VmHWM (%v).  Memory usage telemetry will report the high-water mark as computed by /proc/self/status.\n", err)
 	}
 
 	observedDuration := observedAt.Sub(oldestStats.observedAt)
@@ -226,6 +222,21 @@ func poll(pollingInterval time.Duration) error {
 
 	finishedFirstPoll = true
 	return nil
+}
+
+// Resets this process's VmHWM to its current resident set size. The file is
+// write-only (mode 0200), so it is opened for writing: a read-only open fails
+// without CAP_DAC_OVERRIDE, and with it the write to a read-only file fails.
+func clearVmHWM() error {
+	f, err := os.OpenFile(clearRefsFile, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write([]byte(clearRefsCode))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 func readProcFS() (stat *linux.ProcessStat, status *linux.ProcessStatus, allStat *linux.Stat, err error) {
