@@ -1,0 +1,12 @@
+# Appended to the published args (kube run --repro-mode
+# --enable-https-capture), which stay as customers run them:
+#   --discovery-mode               finds the services from pod metadata, so the
+#                                  test pods need no project ID;
+#   --include-namespaces=test-apps only the test services, not the clients or
+#                                  the cluster's own pods.
+- op: add
+  path: /spec/template/spec/containers/0/args/-
+  value: --discovery-mode
+- op: add
+  path: /spec/template/spec/containers/0/args/-
+  value: --include-namespaces=test-apps
