@@ -396,6 +396,8 @@ func (d *Daemonset) handlePodModifyEvent(pod coreV1.Pod) {
 // in the pod, fetches the environment variables of that container, and extracts the
 // necessary variables such as the project ID, API key, and environment.
 func (d *Daemonset) inspectPodForEnvVars(pod coreV1.Pod, podArgs *PodArgs) error {
+	podArgs.HostNetwork = pod.Spec.HostNetwork
+
 	// Get the UUIDs of all containers in the pod
 	containerUUIDs, err := d.KubeClient.GetContainerUUIDs(pod)
 	if err != nil {

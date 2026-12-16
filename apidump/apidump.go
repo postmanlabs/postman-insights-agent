@@ -983,6 +983,26 @@ func (a *apidump) Run() error {
 		}
 		printer.Stderr.Warningf("apidump: no capture for pod %s: it is on the host network, so its traffic cannot be distinguished from other host-network pods' traffic or the node's own\n", podName)
 		hostSkipped = true
+		if args.ExecCommand != "" {
+			cmdErr := runCommand(args.ExecCommandUser, args.ExecCommand)
+			if cmdErr != nil {
+				subcmdErr := errors.Wrap(cmdErr, "failed to run subcommand")
+				if apidumpAmplitudeTelemetry != nil {
+					apidumpAmplitudeTelemetry.Error("subcommand", cmdErr)
+				}
+
+				// We promised to preserve the subcommand's exit code.
+				// Explicitly notify whoever is running us to exit.
+				if exitErr, ok := errors.Cause(subcmdErr).(*exec.ExitError); ok {
+					subcmdErr = util.ExitError{
+						ExitCode: exitErr.ExitCode(),
+						Err:      subcmdErr,
+					}
+				}
+				return subcmdErr
+			}
+			return nil
+		}
 		if isDaemonset && daemonsetArgs.StopChan != nil {
 			<-daemonsetArgs.StopChan
 			return nil
