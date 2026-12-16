@@ -13,6 +13,7 @@ func TestRun_OnHostNetworkTrue_WaitsWithoutCaptureOrFailureTelemetry(t *testing.
 	stop := make(chan error, 1)
 	events := map[string]uint64{}
 	var categories []string
+	var skipReasons []string
 	args := Args{
 		OnHostNetwork: true,
 		Interfaces:    []string{"no-such-interface"},
@@ -23,6 +24,9 @@ func TestRun_OnHostNetworkTrue_WaitsWithoutCaptureOrFailureTelemetry(t *testing.
 			},
 			SetFailureCategory: func(category string) {
 				categories = append(categories, category)
+			},
+			SetHostNetworkSkipped: func(reason string) {
+				skipReasons = append(skipReasons, reason)
 			},
 		}),
 	}
@@ -50,9 +54,20 @@ func TestRun_OnHostNetworkTrue_WaitsWithoutCaptureOrFailureTelemetry(t *testing.
 	if len(categories) != 0 {
 		t.Fatalf("failure categories = %v, want none", categories)
 	}
+	if len(skipReasons) != 1 {
+		t.Fatalf("SetHostNetworkSkipped calls = %v, want exactly one", skipReasons)
+	}
 }
 
+// Uses the injectable waitForHostNetworkStopSignal seam instead of real
+// SIGINT/SIGTERM, so the test can end the wait itself instead of leaking a
+// goroutine and a live OS signal subscription.
 func TestRun_OnHostNetworkTrueWithoutDaemonset_WaitsForSignal(t *testing.T) {
+	released := make(chan struct{})
+	original := waitForHostNetworkStopSignal
+	waitForHostNetworkStopSignal = func() { <-released }
+	t.Cleanup(func() { waitForHostNetworkStopSignal = original })
+
 	args := Args{
 		OnHostNetwork: true,
 		Interfaces:    []string{"no-such-interface"},
@@ -62,24 +77,31 @@ func TestRun_OnHostNetworkTrueWithoutDaemonset_WaitsForSignal(t *testing.T) {
 
 	select {
 	case err := <-done:
-		t.Fatalf("Run() returned before a signal: %v", err)
+		t.Fatalf("Run() returned before the wait was released: %v", err)
 	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(released)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run() = %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run() did not return after the wait was released")
 	}
 }
 
 // A confirmed host-network pod skips capture, but a user-supplied --command
 // is a workload wrapper, not a capture feature: Run() must still reach
-// ExecCommand and return once it's done, rather than blocking forever on the
-// stop channel or a signal, as it did before this fix. runCommand always
-// switches credentials (even to the caller's own uid/gid), which needs
-// privileges most test environments don't have, so this intentionally picks
-// a command that fails at the credential/exec step itself: what's under test
-// is that Run() reaches runCommand and returns its wrapped error promptly,
-// not that a real subprocess completes successfully (runCommand's actual
-// exec behavior has its own, separate, pre-existing lack of test coverage).
-// Reproduces a Copilot review finding on PR #279: currently Run() returns
-// (or blocks on the stop channel) before ever reaching ExecCommand, so the
-// command silently never runs.
+// ExecCommand and return once it's done, rather than waiting on the stop
+// channel or a signal. runCommand always switches credentials (even to the
+// caller's own uid/gid), which needs privileges most test environments
+// don't have, so this intentionally picks a command that fails at the
+// credential/exec step itself: what's under test is that Run() reaches
+// runCommand and returns its wrapped error promptly, not that a real
+// subprocess completes successfully.
 func TestRun_OnHostNetworkTrue_ReachesExecCommand(t *testing.T) {
 	args := Args{
 		OnHostNetwork: true,
