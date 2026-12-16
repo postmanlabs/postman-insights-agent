@@ -114,14 +114,18 @@ func (d *Daemonset) StartApiDumpProcess(podUID types.UID) error {
 			}
 		}()
 
-		networkNamespace, err := d.CRIClient.GetNetworkNamespace(podArgs.ContainerUUID)
-		if err != nil {
-			funcErr = errors.Errorf("Failed to get network namespace for pod/containerUUID: %s/%s, err: %v",
-				podArgs.PodName, podArgs.ContainerUUID, err)
-			return funcErr
+		var networkNamespace string
+		if !podArgs.HostNetwork {
+			var err error
+			networkNamespace, err = d.CRIClient.GetNetworkNamespace(podArgs.ContainerUUID)
+			if err != nil {
+				funcErr = errors.Errorf("Failed to get network namespace for pod/containerUUID: %s/%s, err: %v",
+					podArgs.PodName, podArgs.ContainerUUID, err)
+				return funcErr
+			}
+			// Prepend '/host' to network namespace, since '/proc' folder is mounted to '/host/proc'
+			networkNamespace = "/host" + networkNamespace
 		}
-		// Prepend '/host' to network namespace, since '/proc' folder is mounted to '/host/proc'
-		networkNamespace = "/host" + networkNamespace
 
 		// Skip this HTTPS-only lookup when the pod spec confirms host networking
 		// or HTTPS capture is disabled; it can otherwise delay capture startup.

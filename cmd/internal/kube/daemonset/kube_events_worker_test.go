@@ -1,6 +1,7 @@
 package daemonset
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/akitasoftware/akita-libs/akid"
@@ -699,4 +700,28 @@ func TestHandlePodAddEventDoesNotTrackSidecarPods(t *testing.T) {
 	snapshot := d.Coverage.Snapshot()
 	assert.Empty(t, snapshot.Targets, "sidecar-bearing pod entered the coverage tracker")
 	assert.Zero(t, snapshot.TruncatedTargets)
+}
+
+// inspectPodForEnvVars sets podArgs.HostNetwork straight from the pod spec,
+// unconditionally and before any CRI/Kube call that could fail first. It's
+// the only signal the DaemonSet has for a pcap-only install, where no netns
+// inode is ever read, so losing this wiring would silently let host-network
+// pods through uncaptured.
+func TestInspectPodForEnvVars_SetsHostNetworkFromPodSpec(t *testing.T) {
+	for _, hostNetwork := range []bool{true, false} {
+		t.Run(fmt.Sprintf("hostNetwork=%v", hostNetwork), func(t *testing.T) {
+			d := &Daemonset{}
+			podArgs := NewPodArgs("pod-1")
+			pod := coreV1.Pod{Spec: coreV1.PodSpec{HostNetwork: hostNetwork}}
+
+			// No container statuses, so this fails fast on "no running
+			// containers" well before any real CRI/Kube client is needed --
+			// irrelevant here, since HostNetwork is set before that point.
+			_ = d.inspectPodForEnvVars(pod, podArgs)
+
+			if podArgs.HostNetwork != hostNetwork {
+				t.Fatalf("podArgs.HostNetwork = %v, want %v", podArgs.HostNetwork, hostNetwork)
+			}
+		})
+	}
 }
