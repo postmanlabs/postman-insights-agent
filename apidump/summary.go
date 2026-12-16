@@ -286,15 +286,9 @@ func (s *Summary) printHostHighlights(top *client_telemetry.PacketCountSummary) 
 func (s *Summary) PrintWarnings() {
 	// Report on recoverable error counts during trace
 	snap := s.stats.Snapshot()
-	if snap.NilAssemblerContext > 0 ||
-		snap.NilAssemblerContextAfterParse > 0 ||
-		snap.BadAssemblerContextType > 0 ||
-		snap.ZeroValuePacketTimestamp > 0 ||
+	if snap.ZeroValuePacketTimestamp > 0 ||
 		snap.LastPacketBeforeFirstPacket > 0 {
-		printer.Stderr.Infof("Detected packet assembly context problems during capture: %v empty, %v bad type, %v empty after parse, %v zero timestamp, %v last before first timestamp. ",
-			snap.NilAssemblerContext,
-			snap.BadAssemblerContextType,
-			snap.NilAssemblerContextAfterParse,
+		printer.Stderr.Infof("Detected packet assembly context problems during capture: %v zero timestamp, %v last before first timestamp. ",
 			snap.ZeroValuePacketTimestamp,
 			snap.LastPacketBeforeFirstPacket)
 		printer.Stderr.Infof("These errors may cause some packets to be missing from the trace.\n")
