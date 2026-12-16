@@ -398,9 +398,11 @@ func StartDaemonset(args DaemonsetArgs) error {
 			// without Java when its programs did not load (buildHTTPSArgs).
 			daemonsetRun.EBPFNodeCollector = nc
 			daemonsetRun.HTTPSLibraries = nc.Libraries()
-			// NodeCollector reads the node netns during initialization; use that
-			// value as the single source of truth for both capture paths.
-			daemonsetRun.hostNetns = nc.HostNetns()
+			// A failed NodeCollector netns lookup must not discard the
+			// successful readNetnsInode result.
+			if hostNetns := nc.HostNetns(); hostNetns != 0 {
+				daemonsetRun.hostNetns = hostNetns
+			}
 			printer.Infof("ebpf: node-scoped BPF collector initialised for %s (one loader for all pods on this node)\n",
 				daemonsetRun.HTTPSLibraries)
 		}

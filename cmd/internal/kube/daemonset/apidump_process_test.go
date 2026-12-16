@@ -10,10 +10,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-func TestPodOnHostNetwork_NetnsComparison(t *testing.T) {
+func TestPodOnHostNetwork_NetnsComparisonOrPodSpec(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
 		podNetns, hostNetns uint64
+		podSpecHostNetwork  bool
 		want                bool
 	}{
 		{name: "sameNonzeroNetns_ReturnsTrue", podNetns: 100, hostNetns: 100, want: true},
@@ -21,10 +22,13 @@ func TestPodOnHostNetwork_NetnsComparison(t *testing.T) {
 		{name: "unknownHostNetns_ReturnsFalse", podNetns: 100},
 		{name: "bothNetnsUnknown_ReturnsFalse"},
 		{name: "differentNetns_ReturnsFalse", podNetns: 100, hostNetns: 101},
+		{name: "podSpecHostNetworkTrue_NetnsUnknown_ReturnsTrue", podSpecHostNetwork: true, want: true},
+		{name: "podSpecHostNetworkTrue_NetnsDiffer_ReturnsTrue", podNetns: 100, hostNetns: 101, podSpecHostNetwork: true, want: true},
+		{name: "podSpecHostNetworkFalse_NetnsMatch_ReturnsTrue", podNetns: 100, hostNetns: 100, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := podOnHostNetwork(tc.podNetns, tc.hostNetns); got != tc.want {
-				t.Fatalf("podOnHostNetwork(%d, %d) = %t, want %t", tc.podNetns, tc.hostNetns, got, tc.want)
+			if got := podOnHostNetwork(tc.podNetns, tc.hostNetns, tc.podSpecHostNetwork); got != tc.want {
+				t.Fatalf("podOnHostNetwork(%d, %d, %t) = %t, want %t", tc.podNetns, tc.hostNetns, tc.podSpecHostNetwork, got, tc.want)
 			}
 		})
 	}

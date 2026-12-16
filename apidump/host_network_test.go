@@ -67,6 +67,39 @@ func TestRun_OnHostNetworkTrueWithoutDaemonset_WaitsForSignal(t *testing.T) {
 	}
 }
 
+// A confirmed host-network pod skips capture, but a user-supplied --command
+// is a workload wrapper, not a capture feature: Run() must still reach
+// ExecCommand and return once it's done, rather than blocking forever on the
+// stop channel or a signal, as it did before this fix. runCommand always
+// switches credentials (even to the caller's own uid/gid), which needs
+// privileges most test environments don't have, so this intentionally picks
+// a command that fails at the credential/exec step itself: what's under test
+// is that Run() reaches runCommand and returns its wrapped error promptly,
+// not that a real subprocess completes successfully (runCommand's actual
+// exec behavior has its own, separate, pre-existing lack of test coverage).
+// Reproduces a Copilot review finding on PR #279: currently Run() returns
+// (or blocks on the stop channel) before ever reaching ExecCommand, so the
+// command silently never runs.
+func TestRun_OnHostNetworkTrue_ReachesExecCommand(t *testing.T) {
+	args := Args{
+		OnHostNetwork: true,
+		Interfaces:    []string{"no-such-interface"},
+		ExecCommand:   "/no/such/binary-" + t.Name(),
+		DaemonsetArgs: optionals.Some(DaemonsetArgs{}),
+	}
+	done := make(chan error, 1)
+	go func() { done <- newSession(&args).Run() }()
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "failed to run subcommand") {
+			t.Fatalf("Run() = %v, want a wrapped \"failed to run subcommand\" error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run() did not return; it must not wait for a signal when a command was supplied")
+	}
+}
+
 func TestRun_OnHostNetworkFalse_EnumeratesInterfacesAndReportsFailure(t *testing.T) {
 	events := map[string]uint64{}
 	var categories []string

@@ -171,7 +171,7 @@ func (d *Daemonset) StartApiDumpProcess(podUID types.UID) error {
 			WorkloadName:            podArgs.WorkloadName,
 			WorkloadType:            podArgs.WorkloadType,
 			Labels:                  podArgs.Labels,
-			OnHostNetwork:           podOnHostNetwork(netnsInode, d.hostNetns),
+			OnHostNetwork:           podOnHostNetwork(netnsInode, d.hostNetns, podArgs.HostNetwork),
 			HTTPS:                   buildHTTPSArgs(d, podArgs, netnsInode),
 			DaemonsetArgs: optionals.Some(apidump.DaemonsetArgs{
 				TargetNetworkNamespaceOpt: networkNamespace,
@@ -207,8 +207,10 @@ func (d *Daemonset) StartApiDumpProcess(podUID types.UID) error {
 	return nil
 }
 
-func podOnHostNetwork(podNetns, hostNetns uint64) bool {
-	return podNetns != 0 && hostNetns != 0 && podNetns == hostNetns
+// podOnHostNetwork reports whether the pod spec declares host networking or
+// both known network-namespace inodes match. Zero inodes cannot confirm a match.
+func podOnHostNetwork(podNetns, hostNetns uint64, podSpecHostNetwork bool) bool {
+	return podSpecHostNetwork || (podNetns != 0 && hostNetns != 0 && podNetns == hostNetns)
 }
 
 // buildHTTPSArgs constructs the apidump.HTTPSCaptureArgs for a per-pod

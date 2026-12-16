@@ -412,6 +412,8 @@ func podReadyToConfigure(pod coreV1.Pod) bool {
 // every container in the pod through the CRI, and configures podArgs from them
 // with configurePod.
 func (d *Daemonset) inspectPodForEnvVars(pod coreV1.Pod, podArgs *PodArgs) error {
+	podArgs.HostNetwork = pod.Spec.HostNetwork
+
 	// Get the UUIDs of all containers in the pod
 	containerUUIDs, err := d.KubeClient.GetContainerUUIDs(pod)
 	if err != nil {
