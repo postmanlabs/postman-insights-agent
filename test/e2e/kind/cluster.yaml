@@ -1,8 +1,17 @@
 # Single-node kind cluster for the HTTPS capture end-to-end scripts
 # (test/e2e/deploy-*-service.sh), created by lib.sh when it is missing.
-# The agent DaemonSet mounts the kind node's own /proc, as on a real cluster
-# (see agent-daemonset-prod.yaml, volume host-proc), so no extra mounts are
-# needed here.
+# The agent DaemonSet (the published manifest, test/e2e/agent) mounts the
+# kind node's own /proc at /host/proc (volume host-procfs), as on a real
+# cluster, so no extra mounts are needed here.
+# That is the right /proc: the CRI reports container PIDs in the node's PID
+# namespace, and per-pod capture opens /host/proc/<pid>/ns/net with them. The
+# Docker VM's /proc has other PIDs; with it every pod failed with "no network
+# interfaces" and Java capture off.
+# Limit: BPF events carry the VM's PIDs, so in kind the libssl event
+# resolver, which looks sockets up by event PID in /host/proc, can miss a
+# connection's addresses or take another process's; Java connections get
+# theirs from the kernel and are not affected. On a real cluster both PID
+# views are the same.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: pia-https-test

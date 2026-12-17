@@ -95,7 +95,7 @@ The manifest deploys the agent as a DaemonSet with `--discovery-mode` enabled an
 Check the agent logs:
 
 ```bash
-kubectl logs -n postman-insights-namespace -l app=postman-insights-agent --tail=50
+kubectl logs -n postman-insights-namespace -l name=postman-insights-agent --tail=50
 ```
 
 You should see log lines indicating that pods are being discovered and services are being registered. Discovered services will appear in your Postman Insights dashboard, where you can continue the onboarding process.
