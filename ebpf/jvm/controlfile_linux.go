@@ -99,6 +99,13 @@ func openAgentDir(root int, create bool) (int, error) {
 		return -1, fmt.Errorf("open %s: %w", agentDirParent, err)
 	}
 	defer unix.Close(parent)
+	var st unix.Stat_t
+	if err := unix.Fstat(parent, &st); err != nil {
+		return -1, fmt.Errorf("stat %s: %w", agentDirParent, err)
+	}
+	if st.Mode&0o002 != 0 && st.Mode&unix.S_ISVTX == 0 {
+		return -1, fmt.Errorf("%s: owned by uid %d with mode %#o, world-writable without the sticky bit", agentDirParent, st.Uid, st.Mode&0o7777)
+	}
 	dir, err := openOwnedDir(parent, agentDirName, create)
 	if errors.Is(err, unix.ENOENT) {
 		return -1, errNoControlDir
