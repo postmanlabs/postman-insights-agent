@@ -5,9 +5,11 @@ package jvm
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -156,10 +158,9 @@ func stageIn(root int, jar []byte, dirName string, now time.Time) (string, error
 	}
 	defer unix.Close(dir)
 
-	// The directory is named after the jar's checksum and only this agent
-	// can write to it, so a complete copy is the right jar.
-	var st unix.Stat_t
-	if err := unix.Fstatat(dir, agentJarName, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil || st.Size != int64(len(jar)) {
+	// Only a verified copy is safe to reuse; a same-size file may have been
+	// planted between the check of the directory and the open of the jar.
+	if !stagedJarMatches(dir, jar) {
 		if err := writeFileAtomic(dir, agentJarName, jar); err != nil {
 			return "", err
 		}
@@ -174,12 +175,61 @@ func stageIn(root int, jar []byte, dirName string, now time.Time) (string, error
 	return path.Join(agentDirParent, agentDirName, dirName, agentJarName), nil
 }
 
+func stagedJarMatches(dir int, jar []byte) bool {
+	var st unix.Stat_t
+	if err := unix.Fstatat(dir, agentJarName, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return false
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Geteuid() || st.Size != int64(len(jar)) {
+		return false
+	}
+	fd, err := unix.Openat(dir, agentJarName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), agentJarName)
+	defer f.Close()
+	if err := unix.Fstat(fd, &st); err != nil {
+		return false
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Geteuid() || st.Size != int64(len(jar)) {
+		return false
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	want := sha256.Sum256(jar)
+	return bytes.Equal(h.Sum(nil), want[:])
+}
+
 // attachTimeout bounds one attach run of the helper, which bounds each of its
 // steps itself.
 const attachTimeout = 2 * time.Minute
 
 func (o linuxOps) attach(ctx context.Context, p *Process, req attach.Request) (attach.Result, error) {
 	return o.runHelper(ctx, p, req, attachTimeout)
+}
+
+// maxHelperOutputSize bounds each of the helper's stdout and stderr.
+const maxHelperOutputSize = 1 << 20
+
+// cappedBuffer discards output beyond its cap while still accepting writes,
+// so a helper writing too much cannot block on a full pipe.
+type cappedBuffer struct {
+	bytes.Buffer
+	tooLarge bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	keep := maxHelperOutputSize - b.Len()
+	if len(p) > keep {
+		b.tooLarge = true
+		p = p[:keep]
+	}
+	_, _ = b.Buffer.Write(p)
+	return n, nil
 }
 
 // runHelper runs the helper as p's user to perform req.
@@ -200,9 +250,15 @@ func (o linuxOps) runHelper(ctx context.Context, p *Process, req attach.Request,
 	cmd.Env = []string{}
 	cmd.Dir = "/"
 	cmd.Stdin = bytes.NewReader(body)
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr cappedBuffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	runErr := cmd.Run()
+	if stdout.tooLarge {
+		return attach.Result{}, errors.New("stdout output too large")
+	}
+	if stderr.tooLarge {
+		return attach.Result{}, errors.New("stderr output too large")
+	}
 
 	var res attach.Result
 	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
