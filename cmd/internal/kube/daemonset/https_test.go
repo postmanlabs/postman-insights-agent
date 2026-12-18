@@ -55,7 +55,7 @@ func TestBuildHTTPSArgs_InodeTakesPriority(t *testing.T) {
 		HTTPSRateCapPerSec:   500,
 		HTTPSBodySizeCap:     2048,
 		HTTPSCBPFExcludePort: 443,
-		httpsHostNetns:       testHostNetns,
+		hostNetns:            testHostNetns,
 	}
 	pod := &PodArgs{Namespace: "team-a"}
 	const inode uint64 = 99991
@@ -86,7 +86,7 @@ func TestBuildHTTPSArgs_NetnsNotThePodsAlone_Off(t *testing.T) {
 		{"host network", testHostNetns, testHostNetns},
 	} {
 		d := &Daemonset{EnableHTTPSCapture: true, EBPFNodeCollector: testNodeCollector,
-			HTTPSLibraries: ebpf.Libraries{OpenSSL: true, Java: true}, httpsHostNetns: tc.hostNetns}
+			HTTPSLibraries: ebpf.Libraries{OpenSSL: true, Java: true}, hostNetns: tc.hostNetns}
 		got := buildHTTPSArgs(d, &PodArgs{PodName: "web-1", Namespace: "team-a"}, tc.inode)
 		assert.False(t, got.Enabled, tc.name)
 		assert.Nil(t, got.TargetNamespaces, tc.name)
@@ -126,7 +126,7 @@ func TestBuildHTTPSArgs_RateAndBodyPropagation(t *testing.T) {
 				EBPFNodeCollector:  testNodeCollector,
 				HTTPSRateCapPerSec: tt.rateCapPerSec,
 				HTTPSBodySizeCap:   tt.bodySizeCap,
-				httpsHostNetns:     testHostNetns,
+				hostNetns:          testHostNetns,
 			}
 			got := buildHTTPSArgs(d, &PodArgs{}, 42 /* any non-zero inode */)
 			assert.Equal(t, tt.wantRateCapPerSec, got.RateCapPerSec)
@@ -151,7 +151,7 @@ func TestBuildHTTPSArgs_CBPFExcludePortPropagation(t *testing.T) {
 				EnableHTTPSCapture:   true,
 				EBPFNodeCollector:    testNodeCollector,
 				HTTPSCBPFExcludePort: tt.excludePort,
-				httpsHostNetns:       testHostNetns,
+				hostNetns:            testHostNetns,
 			}
 			got := buildHTTPSArgs(d, &PodArgs{}, 42)
 			assert.Equal(t, tt.wantExclude, got.CBPFExcludePort)
@@ -161,7 +161,7 @@ func TestBuildHTTPSArgs_CBPFExcludePortPropagation(t *testing.T) {
 
 func TestBuildHTTPSArgs_LibrariesPropagation(t *testing.T) {
 	for _, libs := range []ebpf.Libraries{{OpenSSL: true, Java: true}, {OpenSSL: true}, {Java: true}} {
-		d := &Daemonset{EnableHTTPSCapture: true, EBPFNodeCollector: testNodeCollector, HTTPSLibraries: libs, httpsHostNetns: testHostNetns}
+		d := &Daemonset{EnableHTTPSCapture: true, EBPFNodeCollector: testNodeCollector, HTTPSLibraries: libs, hostNetns: testHostNetns}
 		got := buildHTTPSArgs(d, &PodArgs{}, 42)
 		assert.Equal(t, libs, got.Libraries)
 	}
@@ -190,7 +190,7 @@ func TestBuildHTTPSArgs_PodLibraries(t *testing.T) {
 			EnableHTTPSCapture: true,
 			EBPFNodeCollector:  testNodeCollector,
 			HTTPSLibraries:     tc.node,
-			httpsHostNetns:     testHostNetns,
+			hostNetns:          testHostNetns,
 		}
 		got := buildHTTPSArgs(d, pod, tc.inode)
 		assert.Equal(t, tc.wantEnabled, got.Enabled, tc.name)
@@ -307,7 +307,7 @@ func TestBuildHTTPSArgs_NodeCollectorPropagated(t *testing.T) {
 	d := &Daemonset{
 		EnableHTTPSCapture: true,
 		EBPFNodeCollector:  sentinel,
-		httpsHostNetns:     testHostNetns,
+		hostNetns:          testHostNetns,
 	}
 	pod := &PodArgs{Namespace: "team-a"}
 

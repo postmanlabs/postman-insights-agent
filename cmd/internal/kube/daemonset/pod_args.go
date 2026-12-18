@@ -64,6 +64,8 @@ type PodArgs struct {
 	PodName       string
 	ContainerUUID string
 	PodCreds      PodCreds
+	// HostNetwork comes straight from pod.Spec.HostNetwork.
+	HostNetwork bool
 
 	// for state management
 	PodTrafficMonitorState PodTrafficMonitorState

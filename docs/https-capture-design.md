@@ -54,7 +54,7 @@ The kernel program `ebpf/programs/java_tls.bpf.c`, on the `pwrite64`, `pwritev2`
 ### Who may send frames
 
 Any process can write at the magic offset, so the kernel accepts frames only from the network namespaces of monitored pods (the `java_netns` map), or the agent's own one for a sidecar, and validates every header.
-A pod on the host network, or whose network namespace is unknown, gets no HTTPS capture at all, neither OpenSSL nor Java, since its namespace does not identify one pod (`ebpf.PodNetnsSkipReason`): its processes cannot be told from the node's and other hostNetwork pods'.
+A pod on the host network, or whose network namespace is unknown, gets no HTTPS capture at all, neither OpenSSL nor Java, since its namespace does not identify one pod (`ebpf.PodNetnsSkipReason`): its traffic cannot be distinguished from other **hostNetwork** pods' traffic or the node's own.
 
 ### Control file
 

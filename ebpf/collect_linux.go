@@ -58,8 +58,8 @@ type Capture struct {
 
 // Start loads the BPF programs. It fails when none of the libraries asked for
 // can be captured: the kernel lacks eBPF support, or only Java was asked for
-// and it is not available; and in a pod whose processes it cannot tell from
-// other pods' (StandaloneScope).
+// and it is not available; and in a pod whose traffic cannot be distinguished
+// from other pods' traffic or the node's own (StandaloneScope).
 //
 // Returns ErrUnsupported on platforms / builds without eBPF.
 func Start(load LoadArgs) (*Capture, error) {
@@ -74,11 +74,11 @@ func Start(load LoadArgs) (*Capture, error) {
 	}
 	netns, reason := StandaloneScope(inKubernetes, c.javaNetns, hostNetwork)
 	if reason == skipHostNetworkUnknown {
-		return nil, fmt.Errorf("ebpf: no HTTPS capture in this pod: %s, where its processes cannot be told from other pods' and the node's; "+
+		return nil, fmt.Errorf("ebpf: no HTTPS capture in this pod: %s, where its traffic cannot be distinguished from other pods' traffic or the node's own; "+
 			"set POSTMAN_K8S_POD_IP and POSTMAN_K8S_HOST_IP from the downward API (status.podIP and status.hostIP), as kube inject does", reason)
 	}
 	if reason != "" {
-		return nil, fmt.Errorf("ebpf: no HTTPS capture in this pod: %s, so its processes cannot be told from other pods' and the node's", reason)
+		return nil, fmt.Errorf("ebpf: no HTTPS capture in this pod: %s, so its traffic cannot be distinguished from other pods' traffic or the node's own", reason)
 	}
 	if netns != 0 {
 		c.openSSLNetns = netns
@@ -121,14 +121,18 @@ func Start(load LoadArgs) (*Capture, error) {
 }
 
 // podHostNetwork tells whether the agent's pod, whose network namespace is
-// ownNetns, is on the node's network (PodHostNetwork).
+// ownNetns, is on the node's network.
 func podHostNetwork(ownNetns uint64) HostNetwork {
 	// Kernel threads are visible only in the root PID namespace; PID 2 is
 	// kthreadd there.
 	comm, err := os.ReadFile("/proc/2/comm")
-	rootPIDNamespace := err == nil && strings.TrimSpace(string(comm)) == "kthreadd"
-	return PodHostNetwork(os.Getenv("POSTMAN_K8S_POD_IP"), os.Getenv("POSTMAN_K8S_HOST_IP"),
-		ownNetns, netnsInodeAt("/proc/1/ns/net"), rootPIDNamespace)
+	return PodHostNetwork(HostNetworkInput{
+		PodIP:            os.Getenv("POSTMAN_K8S_POD_IP"),
+		HostIP:           os.Getenv("POSTMAN_K8S_HOST_IP"),
+		OwnNetns:         ownNetns,
+		InitNetns:        netnsInodeAt("/proc/1/ns/net"),
+		RootPIDNamespace: err == nil && strings.TrimSpace(string(comm)) == "kthreadd",
+	})
 }
 
 // Libraries returns the TLS libraries c captures from.
