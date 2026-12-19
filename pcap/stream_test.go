@@ -1,6 +1,7 @@
 package pcap
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"net/http"
@@ -294,8 +295,8 @@ func (failParserFactory) Name() string {
 	return "FailParserFactory"
 }
 
-func (failParserFactory) Accepts(input memview.MemView, isEnd bool) (akinet.AcceptDecision, int64) {
-	if input.Index(0, []byte(failProtoHeader)) == 0 {
+func (failParserFactory) Accepts(input *akinet.ParseBuffer, isEnd bool) (akinet.AcceptDecision, uint) {
+	if bytes.HasPrefix(input.Bytes(), []byte(failProtoHeader)) {
 		return akinet.Accept, 0
 	}
 	return akinet.Reject, 0
@@ -311,8 +312,9 @@ func (failParser) Name() string {
 	return "fail!"
 }
 
-func (failParser) Parse(input memview.MemView, isEnd bool) (akinet.ParsedNetworkContent, memview.MemView, int64, error) {
-	return nil, memview.MemView{}, input.Len(), fmt.Errorf("fail parser always fails")
+func (failParser) Parse(input *akinet.ParseBuffer, isEnd bool) (akinet.ParsedNetworkContent, error) {
+	input.Advance(input.Remaining())
+	return nil, fmt.Errorf("fail parser always fails")
 }
 
 // When one message in a call fails to parse, the messages before it are still

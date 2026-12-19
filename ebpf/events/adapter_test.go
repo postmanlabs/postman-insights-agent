@@ -2,6 +2,7 @@ package events
 
 import (
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -303,6 +304,138 @@ func TestAdapter_GarbageDropsFlow(t *testing.T) {
 
 	if a.FlowsDropped == 0 {
 		t.Errorf("expected FlowsDropped > 0, got 0")
+	}
+	select {
+	case pnt := <-out:
+		t.Errorf("unexpected emission: %+v", pnt)
+	default:
+	}
+}
+
+// requestWithBigHeader builds a GET request carrying an X-Big header whose
+// value is n bytes long.
+func requestWithBigHeader(n int) []byte {
+	return []byte("GET /big HTTP/1.1\r\nHost: x\r\nX-Big: " + strings.Repeat("a", n) + "\r\n\r\n")
+}
+
+// A header block larger than one event payload stays pending across events
+// until its end arrives, and then parses.
+func TestAdapter_LargeHeaderAcrossEvents(t *testing.T) {
+	a, out := newTestAdapter(t)
+	req := requestWithBigHeader(2*MaxEventPayload + 4*1024)
+
+	feed(t, a, 510, 0xF00D, DirEgress, req)
+
+	select {
+	case pnt := <-out:
+		r, ok := pnt.Content.(akinet.HTTPRequest)
+		if !ok {
+			t.Fatalf("expected HTTPRequest, got %T", pnt.Content)
+		}
+		if r.URL.Path != "/big" {
+			t.Errorf("URL = %v", r.URL)
+		}
+		if got := len(r.Header.Get("X-Big")); got != 2*MaxEventPayload+4*1024 {
+			t.Errorf("X-Big length = %d, want %d", got, 2*MaxEventPayload+4*1024)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out")
+	}
+	if a.FlowsDropped != 0 {
+		t.Errorf("FlowsDropped = %d, want 0", a.FlowsDropped)
+	}
+}
+
+// feedGrowing feeds req one event at a time, starting the flow's pending
+// buffer at startSize so drain has to grow it. It returns the largest pending
+// capacity seen, failing if it ever exceeds the cap.
+func feedGrowing(t *testing.T, a *Adapter, pid uint32, ssl uint64, req []byte, startSize uint) uint {
+	t.Helper()
+	const maxCapacity = MaxHTTPHeaderSize + MaxEventPayload
+	key := FlowKey{PID: pid, SSLCtx: ssl, Direction: DirEgress}
+
+	feed(t, a, pid, ssl, DirEgress, req[:MaxEventPayload])
+	st := a.flows[key]
+	if st == nil || st.pending == nil {
+		t.Fatal("expected a flow with a pending buffer after the first event")
+	}
+	small := NewBuffer(startSize)
+	small.Append(st.pending.Bytes())
+	st.pending = &small
+
+	var maxSeen uint
+	for off := MaxEventPayload; off < len(req); off += MaxEventPayload {
+		end := min(off+MaxEventPayload, len(req))
+		feed(t, a, pid, ssl, DirEgress, req[off:end])
+		if st.pending == nil {
+			break
+		}
+		c := st.pending.Capacity()
+		if c > maxCapacity {
+			t.Fatalf("pending capacity = %d, want <= %d", c, maxCapacity)
+		}
+		maxSeen = max(maxSeen, c)
+	}
+	return maxSeen
+}
+
+// A flow whose pending buffer starts small grows it, one event payload at a
+// time, to fit a large header block.
+func TestAdapter_PendingBufferGrows(t *testing.T) {
+	a, out := newTestAdapter(t)
+	const headerLen = 3*MaxEventPayload + 4*1024
+	req := requestWithBigHeader(headerLen)
+
+	maxSeen := feedGrowing(t, a, 515, 0xF00F, req, 2*MaxEventPayload)
+
+	if maxSeen <= 2*MaxEventPayload {
+		t.Errorf("pending capacity peaked at %d, want growth past %d", maxSeen, 2*MaxEventPayload)
+	}
+	select {
+	case pnt := <-out:
+		r, ok := pnt.Content.(akinet.HTTPRequest)
+		if !ok {
+			t.Fatalf("expected HTTPRequest, got %T", pnt.Content)
+		}
+		if got := len(r.Header.Get("X-Big")); got != headerLen {
+			t.Errorf("X-Big length = %d, want %d", got, headerLen)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out")
+	}
+	if a.FlowsDropped != 0 {
+		t.Errorf("FlowsDropped = %d, want 0", a.FlowsDropped)
+	}
+}
+
+// A growing pending buffer stops at the cap and drops the flow instead of
+// growing without bound.
+func TestAdapter_PendingBufferGrowthCapped(t *testing.T) {
+	a, out := newTestAdapter(t)
+	req := requestWithBigHeader(MaxPendingBufferSize)
+
+	feedGrowing(t, a, 516, 0xF010, req, 2*MaxEventPayload)
+
+	if a.FlowsDropped != 1 {
+		t.Errorf("FlowsDropped = %d, want 1", a.FlowsDropped)
+	}
+	select {
+	case pnt := <-out:
+		t.Errorf("unexpected emission: %+v", pnt)
+	default:
+	}
+}
+
+// A header block that outgrows the pending buffer before it ends drops the
+// flow instead of panicking.
+func TestAdapter_OversizedHeaderDropsFlow(t *testing.T) {
+	a, out := newTestAdapter(t)
+	req := requestWithBigHeader(MaxPendingBufferSize)
+
+	feed(t, a, 520, 0xF00E, DirEgress, req)
+
+	if a.FlowsDropped != 1 {
+		t.Errorf("FlowsDropped = %d, want 1", a.FlowsDropped)
 	}
 	select {
 	case pnt := <-out:
