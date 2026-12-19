@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	pb "github.com/akitasoftware/akita-ir/go/api_spec"
@@ -22,6 +23,7 @@ import (
 	"github.com/akitasoftware/akita-libs/spec_util/ir_hash"
 	"github.com/akitasoftware/go-utils/optionals"
 	"github.com/andybalholm/brotli"
+	"github.com/go-json-experiment/json/jsontext"
 	"github.com/golang/protobuf/proto"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
@@ -814,19 +816,91 @@ func parseMethodMeta(req *akinet.HTTPRequest) *pb.MethodMeta {
 }
 
 func parseHTTPBodyJSON(stream io.Reader) (*pb.Data, error) {
-	var top interface{}
-	decoder := json.NewDecoder(newStripControlCharactersReader(stream))
-	decoder.UseNumber()
+	decoder := jsontext.NewDecoder(
+		newStripControlCharactersReader(stream),
+		// Accept the same inputs as encoding/json: invalid UTF-8 becomes U+FFFD,
+		// and the last of any duplicate keys wins.
+		jsontext.AllowInvalidUTF8(true),
+		jsontext.AllowDuplicateNames(true),
+	)
 
-	err := decoder.Decode(&top)
-
+	data, err := parseJSONValue(decoder)
 	if err != nil {
 		return nil, errors.Wrapf(err, "couldn't parse JSON")
 	}
+	return data, nil
+}
 
-	// JSON already distingishes string values from non-string values, so don't
-	// interpret strings.
-	return parseElem(top, spec_util.NO_INTERPRET_STRINGS), nil
+// Converts the next JSON value in the decoder to protobuf as it is read,
+// without first building it in memory as Go values. The decoder limits the
+// nesting depth, which bounds the recursion.
+func parseJSONValue(decoder *jsontext.Decoder) (*pb.Data, error) {
+	tok, err := decoder.ReadToken()
+	if err != nil {
+		return nil, err
+	}
+
+	switch tok.Kind() {
+	case '{':
+		dataMap := make(map[string]*pb.Data)
+		for decoder.PeekKind() != '}' {
+			keyTok, err := decoder.ReadToken()
+			if err != nil {
+				return nil, err
+			}
+			key := keyTok.String()
+			v, err := parseJSONValue(decoder)
+			if err != nil {
+				return nil, err
+			}
+			dataMap[key] = v
+		}
+		// Consume the closing '}'.
+		if _, err := decoder.ReadToken(); err != nil {
+			return nil, err
+		}
+		return &pb.Data{Value: &pb.Data_Struct{Struct: &pb.Struct{Fields: dataMap}}}, nil
+	case '[':
+		dataList := []*pb.Data{}
+		for decoder.PeekKind() != ']' {
+			v, err := parseJSONValue(decoder)
+			if err != nil {
+				return nil, err
+			}
+			dataList = append(dataList, v)
+		}
+		// Consume the closing ']'.
+		if _, err := decoder.ReadToken(); err != nil {
+			return nil, err
+		}
+		return &pb.Data{Value: &pb.Data_List{List: &pb.List{Elems: dataList}}}, nil
+	case '"':
+		// JSON already distingishes string values from non-string values, so
+		// don't interpret strings. The decoder has replaced any invalid UTF-8,
+		// so the string can't need the bytes fallback.
+		return &pb.Data{Value: newDataPrimitive(spec_util.NewPrimitiveString(tok.String()))}, nil
+	case '0':
+		// Prefer int64, as encoding/json's Number.Int64 would. Anything else may
+		// still be a uint64 rather than a float64, so use our own categorizer.
+		raw := tok.String()
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			return &pb.Data{Value: newDataPrimitive(spec_util.NewPrimitiveInt64(v))}, nil
+		}
+		return &pb.Data{Value: newDataPrimitive(spec_util.CategorizeString(raw).ToProto())}, nil
+	case 't', 'f':
+		return &pb.Data{Value: newDataPrimitive(spec_util.NewPrimitiveBool(tok.Bool()))}, nil
+	case 'n':
+		return &pb.Data{
+			Value: &pb.Data_Optional{
+				Optional: &pb.Optional{
+					Value: &pb.Optional_None{None: &pb.None{}},
+				},
+			},
+		}, nil
+	default:
+		// ReadToken never returns a closing delimiter where a value is expected.
+		return nil, errors.Errorf("unexpected JSON token %v", tok)
+	}
 }
 
 func parseHTTPBodyYAML(stream io.Reader) (*pb.Data, error) {

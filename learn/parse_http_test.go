@@ -3,6 +3,8 @@ package learn
 import (
 	"bytes"
 	"compress/flate"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -690,4 +692,155 @@ func TestFailingParse(t *testing.T) {
 	}
 
 	viper.Set("debug", false)
+}
+
+// newBenchmarkOrderBody returns a JSON body resembling a large e-commerce
+// order submission: nested customer and address objects, a list of line items
+// with their own nested attributes, and assorted metadata.
+func newBenchmarkOrderBody(numItems int) []byte {
+	items := make([]map[string]any, 0, numItems)
+	for i := 0; i < numItems; i++ {
+		items = append(items, map[string]any{
+			"line_id":     fmt.Sprintf("li_%08d", i),
+			"sku":         fmt.Sprintf("SKU-%05d-%s", i*7, []string{"RED", "BLU", "GRN"}[i%3]),
+			"product_id":  fmt.Sprintf("4f1c%04x-9b2e-4c1a-8f3d-2a6b%08x", i, i*31),
+			"name":        fmt.Sprintf("Ergonomic Widget Model %d", i),
+			"quantity":    1 + i%5,
+			"unit_price":  19.99 + float64(i)*0.25,
+			"currency":    "USD",
+			"discounted":  i%4 == 0,
+			"categories":  []string{"home", "office", "accessories"},
+			"tags":        []string{"bestseller", "eco-friendly", fmt.Sprintf("batch-%d", i/10)},
+			"created_at":  "2026-12-18T10:15:30.123Z",
+			"description": "A durable, lightweight widget made from recycled materials, suitable for everyday use at home or in the office.",
+			"attributes": map[string]any{
+				"color":     []string{"red", "blue", "green"}[i%3],
+				"size":      []string{"S", "M", "L", "XL"}[i%4],
+				"weight_kg": 0.5 + float64(i%10)*0.1,
+				"dimensions": map[string]any{
+					"length_cm": 10 + i%7,
+					"width_cm":  5 + i%3,
+					"height_cm": 2 + i%2,
+				},
+			},
+			"fulfillment": map[string]any{
+				"warehouse":      fmt.Sprintf("WH-%02d", i%12),
+				"ship_by":        "2026-12-20",
+				"gift_wrap":      i%9 == 0,
+				"tracking_email": fmt.Sprintf("customer%d@example.com", i),
+			},
+		})
+	}
+
+	address := func(line1 string) map[string]any {
+		return map[string]any{
+			"line1":       line1,
+			"line2":       "Suite 400",
+			"city":        "San Francisco",
+			"state":       "CA",
+			"postal_code": "94107",
+			"country":     "US",
+			"phone":       "+1-415-555-0134",
+		}
+	}
+
+	body := map[string]any{
+		"order_id":        "ord_2f8a9c1e7b4d4e2f",
+		"idempotency_key": "6b1d4e1a-77f2-4a6c-9c3e-0b5f8f9d2a71",
+		"status":          "pending",
+		"customer": map[string]any{
+			"id":               "cus_9a7b6c5d4e3f",
+			"email":            "jane.doe@example.com",
+			"first_name":       "Jane",
+			"last_name":        "Doe",
+			"loyalty_tier":     "gold",
+			"marketing_opt_in": true,
+		},
+		"billing_address":  address("123 Market Street"),
+		"shipping_address": address("500 Howard Street"),
+		"payment": map[string]any{
+			"method":      "card",
+			"card_brand":  "amex",
+			"card_number": validLuhn,
+			"exp_month":   12,
+			"exp_year":    2029,
+		},
+		"items": items,
+		"totals": map[string]any{
+			"subtotal": 4321.50,
+			"tax":      367.33,
+			"shipping": 12.00,
+			"discount": -50.00,
+			"total":    4650.83,
+		},
+		"metadata": map[string]any{
+			"source":         "web",
+			"campaign":       "holiday-2026",
+			"client_version": "5.12.3",
+			"experiment_ids": []int{101, 205, 317},
+		},
+	}
+
+	b, err := json.Marshal(body)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func BenchmarkParseHTTP(b *testing.B) {
+	telemetry.Init(false)
+
+	body := newBenchmarkOrderBody(2)
+	req := newTestHTTPRequest(
+		"POST",
+		"https://api.example.com/v2/stores/store_8c1f/orders?expand=items&expand=customer&locale=en-US&dry_run=false&page_size=50",
+		body,
+		applicationJSON,
+		map[string][]string{
+			"Accept":            {"application/json"},
+			"Accept-Encoding":   {"gzip, deflate, br"},
+			"Accept-Language":   {"en-US,en;q=0.9"},
+			"Cache-Control":     {"no-cache"},
+			"Origin":            {"https://shop.example.com"},
+			"Referer":           {"https://shop.example.com/checkout"},
+			"User-Agent":        {"Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"},
+			"X-Request-Id":      {"9f2c1d3e-4b5a-6789-abcd-ef0123456789"},
+			"X-Correlation-Id":  {"corr-77f2a6c9"},
+			"X-Forwarded-For":   {"203.0.113.7, 10.0.0.12"},
+			"X-Forwarded-Proto": {"https"},
+			"X-Client-Version":  {"5.12.3"},
+		},
+		[]*http.Cookie{
+			{Name: "session_id", Value: "s%3A9f8e7d6c5b4a.abcdef0123456789"},
+			{Name: "csrf_token", Value: "c7a1f9e2b3d4"},
+			{Name: "locale", Value: "en-US"},
+			{Name: "ab_bucket", Value: "checkout-v3"},
+		},
+	)
+
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ParseHTTP(req); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParseHTTPBodyJSON(b *testing.B) {
+	for _, numItems := range []int{1, 10, 100} {
+		body := newBenchmarkOrderBody(numItems)
+		b.Run(fmt.Sprintf("items=%d", numItems), func(b *testing.B) {
+			b.SetBytes(int64(len(body)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := parseHTTPBodyJSON(bytes.NewReader(body)); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
