@@ -156,11 +156,6 @@ static __always_inline void java_counter_inc(__u32 idx, __u64 by) {
     }
 }
 
-// Set from userspace at load time. 1 = accept frames only from netns in
-// java_netns (NodeCollector); 0 = accept frames from every process
-// (standalone apidump, which captures the whole host).
-volatile const __u32 enforce_netns_allowlist = 1;
-
 // Set from userspace at load time: 1 when this kernel rejects pwritev2's
 // RWF_NOAPPEND flag (it was added in Linux 6.9). musl's pwrite() first tries
 // pwritev2 with RWF_NOAPPEND and, when the kernel fails it with EOPNOTSUPP,
@@ -695,7 +690,7 @@ static __always_inline int handle_frame(const __u8 *buf, __u64 count) {
     java_counter_inc(JAVA_CTR_FRAMES_SEEN, 1);
 
     __u32 netns = current_netns();
-    if (enforce_netns_allowlist && !bpf_map_lookup_elem(&java_netns, &netns)) {
+    if (!bpf_map_lookup_elem(&java_netns, &netns)) {
         java_counter_inc(JAVA_CTR_NETNS_REJECTED, 1);
         return 0;
     }
