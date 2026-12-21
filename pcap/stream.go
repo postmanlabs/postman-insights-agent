@@ -359,7 +359,7 @@ type tcpStream struct {
 	netFlow gopacket.Flow
 
 	// flows is populated upon seeing the first packet.
-	flows map[reassembly.TCPFlowDirection]*tcpFlow
+	flows []*tcpFlow
 
 	factorySelector        akinet.TCPParserFactorySelector
 	sink                   ParsedNetworkTrafficSink
@@ -394,7 +394,7 @@ func newTCPStream(clock clockWrapper, netFlow gopacket.Flow, sink ParsedNetworkT
 	}
 }
 
-func (c *tcpStream) Accept(tcp *layers.TCP, _ gopacket.CaptureInfo, dir reassembly.TCPFlowDirection, _ reassembly.Sequence, start *bool, ac reassembly.AssemblerContext) bool {
+func (c *tcpStream) Accept(tcp *layers.TCP, ci gopacket.CaptureInfo, dir reassembly.TCPFlowDirection, _ reassembly.Sequence, start *bool, _ reassembly.AssemblerContext) bool {
 	// We always force the TCP stream to start because we cannot guarantee that we
 	// will ever observe the SYN packet. For example, we could be looking at an
 	// existing connection that is actively reused by HTTP traffic. Without the
@@ -412,31 +412,10 @@ func (c *tcpStream) Accept(tcp *layers.TCP, _ gopacket.CaptureInfo, dir reassemb
 		tf, _ := gopacket.FlowFromEndpoints(layers.NewTCPPortEndpoint(tcp.SrcPort), layers.NewTCPPortEndpoint(tcp.DstPort))
 		s1 := newTCPFlow(c, c.netFlow, tf, c.directionHint)
 		s2 := newTCPFlow(c, c.netFlow.Reverse(), tf.Reverse(), c.directionHint)
-		c.flows = map[reassembly.TCPFlowDirection]*tcpFlow{
-			dir:           s1,
-			dir.Reverse(): s2,
-		}
-	}
 
-	// Output some metadata for the current packet.
-	{
-		srcE, dstE := c.netFlow.Endpoints()
-		c.sink.Enqueue(akinet.ParsedNetworkTraffic{
-			SrcIP:   net.IP(srcE.Raw()),
-			SrcPort: int(tcp.SrcPort),
-			DstIP:   net.IP(dstE.Raw()),
-			DstPort: int(tcp.DstPort),
-			Content: akinet.TCPPacketMetadata{
-				ConnectionID:        akid.NewConnectionID(uuid.UUID(c.bidiID)),
-				SYN:                 tcp.SYN,
-				ACK:                 tcp.ACK,
-				FIN:                 tcp.FIN,
-				RST:                 tcp.RST,
-				PayloadLength_bytes: len(tcp.LayerPayload()),
-			},
-			ObservationTime: ac.GetCaptureInfo().Timestamp,
-			Interface:       c.interfaceName,
-		})
+		c.flows = make([]*tcpFlow, 2)
+		c.flows[flowDirIndex(dir)] = s1
+		c.flows[flowDirIndex(dir.Reverse())] = s2
 	}
 
 	// Accept everything, even if the packet might violate the TCP state machine
@@ -448,6 +427,18 @@ func (c *tcpStream) Accept(tcp *layers.TCP, _ gopacket.CaptureInfo, dir reassemb
 	return true
 }
 
+func flowDirIndex(dir reassembly.TCPFlowDirection) int {
+	if dir {
+		return 1
+	} else {
+		return 0
+	}
+}
+
+func (c *tcpStream) flow(dir reassembly.TCPFlowDirection) *tcpFlow {
+	return c.flows[flowDirIndex(dir)]
+}
+
 // Handles reassmbled TCP stream data.
 func (c *tcpStream) ReassembledSG(sg reassembly.ScatterGather, _ reassembly.AssemblerContext) {
 	if c.flows == nil {
@@ -455,7 +446,7 @@ func (c *tcpStream) ReassembledSG(sg reassembly.ScatterGather, _ reassembly.Asse
 		return
 	}
 	dir, _, _, _ := sg.Info()
-	c.flows[dir].reassembled(sg)
+	c.flow(dir).reassembled(sg)
 }
 
 func (c *tcpStream) ReassemblyComplete(_ reassembly.AssemblerContext) bool {
@@ -465,4 +456,117 @@ func (c *tcpStream) ReassemblyComplete(_ reassembly.AssemblerContext) bool {
 
 	// Remove connection from the pool
 	return true
+}
+
+type trackingTCPStream struct {
+	*tcpStream
+
+	// Summary of the connection, reported once in ReassemblyComplete. It starts
+	// at the first packet that passes startsConnection, and the report's source
+	// and destination are that packet's own, unless a later SYN or SYN-ACK
+	// names the initiator.
+	connStarted    bool
+	summary        akinet.ParsedNetworkTraffic
+	summaryContent akinet.TCPConnectionMetadata
+}
+
+func newTrackingTCPStream(stream *tcpStream) *trackingTCPStream {
+	return &trackingTCPStream{tcpStream: stream}
+}
+
+func (c *trackingTCPStream) Accept(tcp *layers.TCP, ci gopacket.CaptureInfo, dir reassembly.TCPFlowDirection, seq reassembly.Sequence, start *bool, ctx reassembly.AssemblerContext) bool {
+	if !c.tcpStream.Accept(tcp, ci, dir, seq, start, ctx) {
+		return false
+	}
+
+	if !c.connStarted {
+		if !startsConnection(tcp) {
+			return true
+		}
+
+		c.connStarted = true
+		c.summary = akinet.ParsedNetworkTraffic{
+			ObservationTime: ci.Timestamp,
+			FinalPacketTime: ci.Timestamp,
+			Interface:       c.interfaceName,
+		}
+
+		fillConnTuple(&c.summary, &c.flow(dir).netFlow, tcp)
+
+		c.summaryContent = akinet.TCPConnectionMetadata{
+			ConnectionID: akid.NewConnectionID(uuid.UUID(c.bidiID)),
+			Initiator:    akinet.UnknownTCPConnectionInitiator,
+			EndState:     akinet.ConnectionOpen,
+		}
+	}
+
+	if ci.Timestamp.Before(c.summary.ObservationTime) {
+		c.summary.ObservationTime = ci.Timestamp
+	}
+
+	if ci.Timestamp.After(c.summary.FinalPacketTime) {
+		c.summary.FinalPacketTime = ci.Timestamp
+	}
+
+	// Infer the initiator from the handshake, if not already inferred. A SYN
+	// comes from the initiator and a SYN-ACK from the other side.
+	if c.summaryContent.Initiator == akinet.UnknownTCPConnectionInitiator && tcp.SYN {
+		fillConnTuple(&c.summary, &c.flow(dir).netFlow, tcp)
+		if !tcp.ACK {
+			c.summaryContent.Initiator = akinet.SourceInitiator
+		} else {
+			c.summaryContent.Initiator = akinet.DestInitiator
+		}
+	}
+
+	// Don't let a FIN override a previously observed reset. A packet carrying
+	// both FIN and RST marks the connection reset.
+	if tcp.FIN && c.summaryContent.EndState == akinet.ConnectionOpen {
+		c.summaryContent.EndState = akinet.ConnectionClosed
+	}
+	if tcp.RST {
+		c.summaryContent.EndState = akinet.ConnectionReset
+	}
+
+	return true
+}
+
+func (c *trackingTCPStream) ReassemblyComplete(ctx reassembly.AssemblerContext) bool {
+	if !c.tcpStream.ReassemblyComplete(ctx) {
+		return false
+	}
+
+	if !c.connStarted {
+		return true
+	}
+
+	c.summary.Content = c.summaryContent
+	c.sink.Enqueue(c.summary)
+
+	// Remove connection from the pool
+	return true
+}
+
+func fillConnTuple(pnt *akinet.ParsedNetworkTraffic, netFlow *gopacket.Flow, tcp *layers.TCP) {
+	srcE, dstE := netFlow.Endpoints()
+
+	pnt.SrcIP = net.IP(srcE.Raw())
+	pnt.SrcPort = int(tcp.SrcPort)
+	pnt.DstIP = net.IP(dstE.Raw())
+	pnt.DstPort = int(tcp.DstPort)
+}
+
+// Reports whether a packet can be the first one counted toward a connection.
+//
+// The assembler drops a connection once both sides have closed it, so the final
+// ACK of the close arrives on what it thinks is a new connection. Spurious RSTs
+// have also been observed after a connection has closed. Neither starts a
+// connection, which trades a little accuracy in connection-observation times
+// for greater accuracy in the set of connections observed.
+func startsConnection(tcp *layers.TCP) bool {
+	if tcp.RST {
+		return false
+	}
+	pureACK := len(tcp.LayerPayload()) == 0 && tcp.ACK && !(tcp.FIN || tcp.SYN)
+	return !pureACK
 }

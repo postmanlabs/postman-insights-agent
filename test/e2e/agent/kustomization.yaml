@@ -1,0 +1,30 @@
+# The agent the end-to-end scripts deploy: the published eBPF DaemonSet
+# manifest, unchanged in published-daemonset-ebpf.yaml, plus only what the
+# tests need, so they run the agent with the privileges, mounts and sizing
+# customers get:
+#   - args: --discovery-mode and --include-namespaces=test-apps, appended to
+#     the published ones (args.yaml);
+#   - env: the API key, the backend and the cluster name, from the Secret and
+#     the ConfigMap lib.sh creates (env.yaml);
+#   - the postman-insights-e2e label on every resource, by which teardown.sh
+#     and the scripts' collision checks find what the scripts created.
+# lib.sh (deploy_agent) renders this with `kubectl kustomize` and sets the
+# image. AGENT_MANIFEST=<file> replaces the published copy, to try another
+# manifest.
+#
+# published-daemonset-ebpf.yaml is a copy of
+# insights-agent-pkg-manager/install_scripts/postman-insights-agent-daemonset-ebpf.yaml
+# (last changed there in 8a1b768); keep it in step with that file.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - published-daemonset-ebpf.yaml
+labels:
+  - pairs:
+      postman-insights-e2e: "true"
+patches:
+  - path: env.yaml
+  - path: args.yaml
+    target:
+      kind: DaemonSet
+      name: postman-insights-agent

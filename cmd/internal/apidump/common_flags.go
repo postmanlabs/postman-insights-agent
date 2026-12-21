@@ -3,6 +3,7 @@ package apidump
 import (
 	"strconv"
 
+	"github.com/postmanlabs/postman-insights-agent/util"
 	"github.com/spf13/cobra"
 )
 
@@ -92,7 +93,7 @@ func AddCommonApiDumpFlags(cmd *cobra.Command) *CommonApidumpFlags {
 		&flags.EnableReproMode,
 		"repro-mode",
 		false,
-		"Enable repro mode to send request and response payloads to Postman.",
+		"Enable repro mode to send the request and response payloads of error (4xx and 5xx) responses to Postman, after redaction. See "+util.ReproModeDocsURL,
 	)
 
 	cmd.PersistentFlags().StringSliceVar(

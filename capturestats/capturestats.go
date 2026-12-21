@@ -182,6 +182,10 @@ type Stats struct {
 	// seen here.
 	WitnessParseFailed uint64
 
+	// ParsedNetworkContent offered to the channel, whether it was enqueued or
+	// dropped. The denominator for PNTDropped.
+	PNTTotal uint64
+
 	// ParsedNetworkContent was dropped because the channel was full.
 	// The channel is full if the collectors are not able to keep up
 	// processing the network content.
@@ -190,7 +194,7 @@ type Stats struct {
 	// PNTDroppedByKind splits PNTDropped by what the dropped item was. Every
 	// drop increments exactly one kind, so the kinds sum to PNTDropped.
 	// The parent alone cannot say whether a drop cost a request, a response
-	// or only per-packet metadata; this can.
+	// or only connection metadata; this can.
 	//
 	// A fixed-size array indexed by PNTKind, not a map: every slot exists from
 	// New(), nothing is inserted at runtime, and each slot is only touched with
@@ -206,7 +210,6 @@ type PNTKind int
 const (
 	PNTKindHTTPRequest PNTKind = iota
 	PNTKindHTTPResponse
-	PNTKindTCPPacketMetadata
 	PNTKindTCPConnectionMetadata
 	PNTKindUnparsedBytes
 	PNTKindTLSHandshake
@@ -222,8 +225,6 @@ func (k PNTKind) Name() string {
 		return "http_request"
 	case PNTKindHTTPResponse:
 		return "http_response"
-	case PNTKindTCPPacketMetadata:
-		return "tcp_packet_metadata"
 	case PNTKindTCPConnectionMetadata:
 		return "tcp_connection_metadata"
 	case PNTKindUnparsedBytes:
@@ -640,6 +641,13 @@ func (s *Stats) RecordNegativeLatency(latencyMs float32) {
 	}
 }
 
+func (s *Stats) IncrPNTTotal() {
+	if s == nil {
+		return
+	}
+	atomic.AddUint64(&s.PNTTotal, 1)
+}
+
 // IncrPNTDropped counts one dropped item, in the total and in its kind.
 func (s *Stats) IncrPNTDropped(kind PNTKind) {
 	if s == nil {
@@ -696,6 +704,7 @@ type Snapshot struct {
 
 	WitnessParseFailed uint64
 
+	PNTTotal         uint64
 	PNTDropped       uint64
 	PNTDroppedByKind [PNTKindCount]uint64
 }
@@ -776,6 +785,7 @@ func (s *Stats) Snapshot() Snapshot {
 
 		WitnessParseFailed: atomic.LoadUint64(&s.WitnessParseFailed),
 
+		PNTTotal:   atomic.LoadUint64(&s.PNTTotal),
 		PNTDropped: atomic.LoadUint64(&s.PNTDropped),
 	}
 	for k := range snap.PNTDroppedByKind {

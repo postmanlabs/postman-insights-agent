@@ -103,7 +103,7 @@ type SidecarOpts struct {
 	//   * on the pod: hostPID: true and the volumes of httpsCaptureHostPaths
 	//   * caps: BPF, PERFMON (in addition to NET_RAW), and SYS_PTRACE when
 	//     the libraries include java (see capabilities)
-	//   * mounts: /sys/kernel/debug, /sys/fs/bpf, /proc (read-only)
+	//   * mounts: /sys/kernel/debug and /proc, both read-only
 	//   * `--enable-https-capture` appended to apidump args
 	// Customers who don't need HTTPS capture get the existing minimal
 	// privilege set. See "Permissions" in docs/https-capture-design.md.
@@ -297,10 +297,23 @@ func createPostmanSidecar(opts SidecarOpts) v1.Container {
 				v1.ResourceMemory: memory,
 			},
 		},
-		SecurityContext: &v1.SecurityContext{
-			Capabilities: &v1.Capabilities{Add: caps},
-		},
+		SecurityContext: opts.securityContext(caps),
 	}
+}
+
+// securityContext returns the sidecar's security context. With HTTPS capture
+// the sidecar runs under the container runtime's default seccomp profile. It
+// is set on the sidecar only, never on the application's containers.
+//
+// The sidecar has BPF and PERFMON but not SYS_ADMIN. containerd's default
+// profile allows bpf and perf_event_open to such a container from 1.6.9;
+// older versions allow them only with SYS_ADMIN.
+func (opts SidecarOpts) securityContext(caps []v1.Capability) *v1.SecurityContext {
+	sc := &v1.SecurityContext{Capabilities: &v1.Capabilities{Add: caps}}
+	if opts.EnableHTTPSCapture {
+		sc.SeccompProfile = &v1.SeccompProfile{Type: v1.SeccompProfileTypeRuntimeDefault}
+	}
+	return sc
 }
 
 // httpsCaptureHostPath is a node directory the sidecar needs for HTTPS
@@ -315,9 +328,12 @@ type httpsCaptureHostPath struct {
 // httpsCaptureHostPaths are the node directories HTTPS capture needs. The
 // sidecar's mounts, the volumes kube inject adds to the pod, and the volumes
 // the Helm and Terraform fragments tell the user to add all come from here.
+//
+// Both are read-only: the agent only reads tracepoint ids from tracefs
+// (under /sys/kernel/debug) and the node's processes from /proc. It pins no
+// BPF objects, so it needs no bpffs (/sys/fs/bpf).
 var httpsCaptureHostPaths = []httpsCaptureHostPath{
-	{volume: "sys-kernel-debug", hostPath: "/sys/kernel/debug", mountPath: "/sys/kernel/debug"},
-	{volume: "sys-fs-bpf", hostPath: "/sys/fs/bpf", mountPath: "/sys/fs/bpf"},
+	{volume: "sys-kernel-debug", hostPath: "/sys/kernel/debug", mountPath: "/sys/kernel/debug", readOnly: true},
 	{volume: "host-proc", hostPath: "/proc", mountPath: "/host/proc", readOnly: true},
 }
 

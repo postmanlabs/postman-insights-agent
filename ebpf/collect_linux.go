@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-
 //go:build linux && insights_bpf
 
 package ebpf
@@ -92,13 +90,12 @@ func Start(load LoadArgs) (*Capture, error) {
 	}
 
 	l, err := loader.Load(loader.Config{
-		EnforcePIDAllowlist:       load.EnforcePIDAllowlist,
-		MaxCaptureBytes:           load.MaxCaptureBytes,
-		EnableJava:                load.EnableJava,
-		EnforceJavaNetnsAllowlist: true,
+		EnforcePIDAllowlist: load.EnforcePIDAllowlist,
+		MaxCaptureBytes:     load.MaxCaptureBytes,
+		EnableJava:          load.EnableJava,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("ebpf: load: %w", err)
+		return nil, wrapLoadError(err)
 	}
 	c.l = l
 	logJavaTLSStatus(load.EnableJava, l)

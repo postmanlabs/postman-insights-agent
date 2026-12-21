@@ -81,7 +81,7 @@ Integrations and platform helpers:
 - `integrations/nginx/` - nginx-related helpers.
 - `integrations/tests/` - integration tests.
 - `aws_utils/` - AWS SDK helpers.
-- `tcp_conn_tracker/`, `tls_conn_tracker/` - connection tracking.
+- `tls_conn_tracker/` - TLS connection tracking. TCP connections are summarized by `pcap/stream.go` itself, one report per connection.
 - `useragent/`, `location/`, `version/`, `setversion/`, `telemetry/`, `usage/`, `printer/`, `consts/`, `cfg/`, `env/`, `util/` - utilities.
 
 Other:

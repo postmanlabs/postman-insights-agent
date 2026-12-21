@@ -273,7 +273,7 @@ func (pc *PacketCountCollector) Process(t akinet.ParsedNetworkTraffic) error {
 				TLSHello:  1,
 			})
 		}
-	case akinet.TCPPacketMetadata, akinet.TCPConnectionMetadata:
+	case akinet.TCPConnectionMetadata:
 		// Don't count TCP metadata.
 	case akinet.TLSHandshakeMetadata:
 		// Don't count TLS metadata.

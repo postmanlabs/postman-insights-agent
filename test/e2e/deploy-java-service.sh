@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end check of Java HTTPS capture in a cluster (kind by default),
-# through the production DaemonSet path (kube run --enable-https-capture,
-# agent-daemonset-prod.yaml).
+# with the agent deployed from the published eBPF DaemonSet manifest
+# (test/e2e/agent).
 #
 # Deploys three HTTPS services: Spring Boot on Tomcat (the JDK's SSLEngine)
 # and plain Netty (its OpenSSL engine), which load the Postman Insights Java
@@ -9,7 +9,7 @@
 # it, into which the Insights agent attaches the Java agent. Sends each HTTPS
 # requests, and checks the agent's ebpf-stats lines: Java frames reached the
 # kernel programs and were parsed into HTTP messages. Captures also appear in
-# Postman Insights under the cluster INSIGHTS_CLUSTER_NAME (pia-kind-test).
+# Postman Insights under the cluster INSIGHTS_CLUSTER_NAME (see lib.sh).
 #
 # Prerequisites: docker, kubectl, and kind for a kind cluster; a Postman
 # Insights API key for the backend POSTMAN_ENV names. See lib.sh for the
@@ -77,7 +77,9 @@ for svc in $SERVICES; do
   # the agent checks its control file every 5 s.
   capturing=false
   for _ in $(seq 1 45); do
-    if kubectl logs -n "$NS" "deployment/$svc" | grep -Eq "${JAVA_LOG}"' capturing HTTPS traffic'; then
+    # Not a pipe: under pipefail, grep -q exiting at the first match could
+    # fail kubectl with SIGPIPE and the check with it.
+    if grep -Eq "${JAVA_LOG}"' capturing HTTPS traffic' < <(kubectl logs -n "$NS" "deployment/$svc"); then
       capturing=true
       break
     fi
@@ -86,6 +88,7 @@ for svc in $SERVICES; do
   kubectl logs -n "$NS" "deployment/$svc" | grep -E "${JAVA_LOG}" || true
   if [[ "$capturing" != true ]]; then
     echo "ERROR: the Java agent in ${svc} did not start capturing" >&2
+    explain_discovery_ttl "$svc" "$(kubectl logs -n "$AGENT_NS" -l "$AGENT_POD_SELECTOR" --tail=-1)" >&2
     exit 1
   fi
 done

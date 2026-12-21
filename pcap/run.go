@@ -43,6 +43,7 @@ func Collect(
 	stats *capturestats.Stats,
 	telemetryCountReporter func(string, uint64),
 	directionHint *DirectionHint,
+	emitTCPConnMetadata bool,
 ) error {
 	defer proc.Close()
 
@@ -61,6 +62,7 @@ func Collect(
 	parser := NewNetworkTrafficParser(serviceID, traceTags, bufferShare, telemetry, stats)
 	parser.useSyntheticPairing = syntheticTCPPairingEnabled()
 	parser.directionHint = directionHint
+	parser.TrackMetadata(emitTCPConnMetadata)
 
 	podName, ok := traceTags[tags.XAkitaKubernetesPod]
 	if !ok {

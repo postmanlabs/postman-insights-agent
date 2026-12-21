@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-
 package loader
 
 // Config holds load-time configuration for the BPF programs. These values
@@ -20,11 +18,6 @@ type Config struct {
 	// attach them disables only Java capture: Load still succeeds and reports
 	// the failure through Loader.JavaError.
 	EnableJava bool
-
-	// EnforceJavaNetnsAllowlist, when true, accepts Java frames only from
-	// network namespaces added with Loader.AllowJavaNetns. When false, frames
-	// from every process are accepted.
-	EnforceJavaNetnsAllowlist bool
 
 	// javaReadHookKprobe, for tests, attaches the tcp_recvmsg and
 	// tcp_sendmsg hooks with kprobes even where fexit and fentry work, as on
@@ -47,13 +40,6 @@ func Default() Config {
 
 func (c Config) bpfEnforce() uint32 {
 	if c.EnforcePIDAllowlist {
-		return 1
-	}
-	return 0
-}
-
-func (c Config) bpfEnforceJavaNetns() uint32 {
-	if c.EnforceJavaNetnsAllowlist {
 		return 1
 	}
 	return 0

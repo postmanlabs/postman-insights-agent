@@ -1,0 +1,177 @@
+libpcap 1.10.7 (https://www.tcpdump.org)
+
+libpcap's LICENSE file:
+
+License: BSD
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+  1. Redistributions of source code must retain the above copyright
+     notice, this list of conditions and the following disclaimer.
+  2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in
+     the documentation and/or other materials provided with the
+     distribution.
+  3. The names of the authors may not be used to endorse or promote
+     products derived from this software without specific prior
+     written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND WITHOUT ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, WITHOUT LIMITATION, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE.
+
+The copyright notices in libpcap 1.10.7's source files, as they appear there:
+
+Copyright (c) 1982, 1986, 1993
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1997 Yen Yen Lim and North Dakota State University
+All rights reserved.
+
+Copyright (c) 1992, 1993, 1994, 1995, 1996
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1990, 1991, 1992, 1993, 1994, 1995, 1996, 1997
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1990, 1991, 1992, 1994, 1995, 1996
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1993, 1994, 1995, 1996, 1997
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1990, 1993, 1994, 1995, 1996
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1993, 1994, 1996
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1994, 1995, 1996, 1997, 1998
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1993, 1994, 1995, 1996, 1997, 1998
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1994, 1995, 1996
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1990, 1991, 1992, 1993, 1994, 1995, 1996, 1997, 1998
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1990, 1991, 1992, 1993, 1994, 1995, 1996
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 2001 Atsushi Onoe
+Copyright (c) 2002-2005 Sam Leffler, Errno Consulting
+All rights reserved.
+
+Copyright (c) 2022, 2023
+The Tcpdump Group and contributors.  All rights reserved.
+
+Copyright (c) 1993, 1994, 1997
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1994, 1996
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1996
+Juniper Networks, Inc.  All rights reserved.
+
+Copyright (c) 1988, 1989, 1990, 1991, 1993, 1994, 1995, 1996
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1999 - 2005 NetGroup, Politecnico di Torino (Italy)
+Copyright (c) 2005 - 2010 CACE Technologies, Davis (California)
+All rights reserved.
+
+Copyright (c) 1993, 1994, 1995, 1996, 1998
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 2006 Paolo Abeni (Italy)
+All rights reserved.
+
+Copyright (c) 2014 Michal Labedzki for Tieto Corporation
+All rights reserved.
+
+Copyright (c) 2012 Jakub Zawadzki
+All rights reserved.
+
+Copyright (C) 2018 jingle YANG. All rights reserved.
+
+Copyright 2006-2010, Haiku, Inc. All Rights Reserved.
+Distributed under the terms of the MIT License.
+
+Copyright (c) 2000 Torsten Landschoff <torsten@debian.org>
+Sebastian Krahmer  <krahmer@cs.uni-potsdam.de>
+
+Copyright (c) 2007, 2008	Johannes Berg
+Copyright (c) 2007		Andy Lutomirski
+Copyright (c) 2007		Mike Kershaw
+Copyright (c) 2008		Gábor Stefanik
+
+Copyright (c) 2011 Jakub Zawadzki
+All rights reserved.
+
+Copyright (C) 2014 Luigi Rizzo. All rights reserved.
+
+Copyright (c) 2002 - 2005 NetGroup, Politecnico di Torino (Italy)
+Copyright (c) 2005 - 2008 CACE Technologies, Davis (California)
+All rights reserved.
+
+Copyright (c) 2017 Pure Storage, Inc.
+All rights reserved.
+
+Copyright (c) 2007 Fulko Hew, SITA INC Canada, Inc <fulko.hew@sita.aero>
+
+Copyright (c) 2008 CACE Technologies, Davis (California)
+All rights reserved.
+
+Copyright (c) 2002 - 2005 NetGroup, Politecnico di Torino (Italy)
+Copyright (c) 2005 - 2009 CACE Technologies, Inc. Davis (California)
+All rights reserved.
+
+Copyright 1989 by Carnegie Mellon.
+
+Copyright (c) 1988, 1989, 1990, 1991, 1992, 1993, 1994, 1995, 1996, 1997
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 2002 - 2003
+NetGroup, Politecnico di Torino (Italy)
+All rights reserved.
+
+Copyright (c) 1989, 1990, 1993, 1994, 1995, 1996
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1987, 1993, 1994
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 1998, 2015 Todd C. Miller <Todd.Miller@courtesan.com>
+
+Copyright (c) 1998 Softweyr LLC.  All rights reserved.
+
+Copyright (c) 1988, 1993
+The Regents of the University of California.  All rights reserved.
+
+Copyright (c) 2013, Petar Alilovic,
+Faculty of Electrical Engineering and Computing, University of Zagreb
+All rights reserved
+
+Copyright (c) 1988, 1989, 1990, 1991, 1992, 1993, 1994, 1995, 1996, 1997, 2000
+The Regents of the University of California.  All rights reserved.
+
+ppp.h, which gencode.c includes, carries these terms:
+
+Copyright 1989 by Carnegie Mellon.
+
+Permission to use, copy, modify, and distribute this program for any
+purpose and without fee is hereby granted, provided that this copyright
+and permission notice appear on all copies and supporting documentation,
+the name of Carnegie Mellon not be used in advertising or publicity
+pertaining to distribution of the program without specific prior
+permission, and notice be given in supporting documentation that copying
+and distribution is by permission of Carnegie Mellon and Stanford
+University.  Carnegie Mellon makes no representations about the
+suitability of this software for any purpose.  It is provided "as is"
+without express or implied warranty.

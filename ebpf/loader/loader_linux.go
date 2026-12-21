@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: Apache-2.0
-
 //go:build linux && insights_bpf
 
 package loader
@@ -12,6 +10,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/rlimit"
+	"golang.org/x/sys/unix"
 )
 
 // bpf2go targets are limited to the *host* arch: cross-arch compilation
@@ -63,9 +62,11 @@ func Load(cfg Config) (*Loader, error) {
 		// Verifier errors deserve full output — they're the dominant failure mode.
 		var ve *ebpf.VerifierError
 		if errors.As(err, &ve) {
-			return nil, fmt.Errorf("ebpf: BPF verifier rejected program:\n%+v", ve)
+			err = fmt.Errorf("ebpf: BPF verifier rejected program:\n%+v", ve)
+		} else {
+			err = fmt.Errorf("ebpf: load and assign: %w", err)
 		}
-		return nil, fmt.Errorf("ebpf: load and assign: %w", err)
+		return nil, explainLoadError(kernelRelease(), err)
 	}
 
 	l := &Loader{libssl: objs}
@@ -73,6 +74,16 @@ func Load(cfg Config) (*Loader, error) {
 		l.java, l.javaErr = loadJavaTLS(cfg, objs)
 	}
 	return l, nil
+}
+
+// kernelRelease returns the running kernel's release, such as
+// "5.10.245-243.979.amzn2.x86_64", or "" when uname fails.
+func kernelRelease() string {
+	var u unix.Utsname
+	if err := unix.Uname(&u); err != nil {
+		return ""
+	}
+	return unix.ByteSliceToString(u.Release[:])
 }
 
 // Close releases all maps and programs. Callers MUST close any link.Link
@@ -180,6 +191,9 @@ func (l *Loader) SSLSetFDProg() *ebpf.Program {
 }
 func (l *Loader) SSLFreeProg() *ebpf.Program {
 	return l.libssl.UprobeSslFree
+}
+func (l *Loader) SSLNewProg() *ebpf.Program {
+	return l.libssl.UretprobeSslNew
 }
 
 // OpenExecutable is a thin wrapper around link.OpenExecutable so callers

@@ -40,9 +40,8 @@ Java frames (java_tls.bpf.c) ──┘                  (routes by pod)   (akine
 - **Sidecar (`apidump` in a pod):** with `hostPID`, which HTTPS capture needs, the agent sees every process on the node, but captures only its own pod's: OpenSSL discovery and Java frames are confined to the agent's network namespace, which the pod's containers share (`ebpf.StandaloneScope`, `ebpf/collect_linux.go`).
   A pod on the node's network (its `POSTMAN_K8S_POD_IP` is its `POSTMAN_K8S_HOST_IP`, both set by the generated sidecars), or whose network namespace is unknown, gets no HTTPS capture.
   Without those two variables the agent compares its network namespace with that of PID 1, and when that cannot tell (a pod without `hostPID`, or one on the network of a node that is itself a container, such as kind) it captures nothing either, and says to set them (`ebpf.PodHostNetwork`).
-  `--https-target-namespaces` widens OpenSSL capture to every pod of the named Kubernetes namespaces on the node, as an explicit opt-in.
   Java needs JVMs started with `-javaagent` there (section 4).
-- **Single host (`apidump` outside Kubernetes):** OpenSSL capture attaches to every process on the host, or to those of `--https-target-namespaces`; Java to the JVMs in the agent's network namespace.
+- **Single host (`apidump` outside Kubernetes):** OpenSSL capture attaches to every process on the host; Java to the JVMs in the agent's network namespace.
 
 ## 4. Java capture
 
@@ -134,18 +133,19 @@ A recovered panic also drops the flow and is counted in `h2_dropped_flows` / `eb
 
 | Requirement | Why |
 |---|---|
-| Linux 5.8 or newer (RHEL 8 and its rebuilds on 4.18 through Red Hat's eBPF backports) | CO-RE programs, BPF ring buffer |
+| Linux 5.10 or newer (tested on 5.10, 5.15, 6.1 and 6.12; older distribution kernels with eBPF backports, such as RHEL 8, may work but are not tested) | CO-RE programs, BPF ring buffer (5.8); the rate buckets avoid fetching atomics, which need 5.12 on x86_64 and about 5.18 on arm64; on an older kernel the agent logs that HTTPS capture needs 5.10 and keeps capturing HTTP |
 | `BPF` and `PERFMON` (or `SYS_ADMIN` on older kernels) | load programs, attach uprobes and tracepoints |
 | `hostPID` and the host's `/proc` at `/host/proc` | see the node's processes, with the PIDs the kernel reports |
-| `/sys/kernel/debug` (read-only) and `/sys/fs/bpf` | tracepoint ids, BPF maps |
+| `/sys/kernel/debug` (read-only) | tracepoint ids; the agent pins no BPF objects, so it needs no `/sys/fs/bpf` |
 | the CRI socket (DaemonSet) | map containers to their network namespaces |
 | `SYS_PTRACE` (Java) | write the control file of a JVM running as another user, read JVMs' `/proc/<pid>/maps` |
 | `SETUID` and `SETGID` (Java, DaemonSet) | run the attach helper as each JVM's user and group |
 
 Without `SYS_PTRACE` the agent captures OpenSSL only; without `SETUID` and `SETGID`, a DaemonSet still captures JVMs started with `-javaagent`.
-`kube inject`, `kube helm-fragment` and `kube tf-fragment` with `--enable-https-capture` generate the sidecar container with its mounts and `BPF`, `PERFMON` and, with `java`, `SYS_PTRACE` (`SidecarOpts` in `cmd/internal/kube/util.go`).
-`kube inject` also sets `hostPID: true` and adds the hostPath volumes the mounts name (`sys-kernel-debug`, `sys-fs-bpf`, `host-proc`; `httpsCaptureHostPaths` in the same file) to the pod.
+`kube inject`, `kube helm-fragment` and `kube tf-fragment` with `--enable-https-capture` generate the sidecar container with its read-only mounts and `BPF`, `PERFMON` and, with `java`, `SYS_PTRACE` (`SidecarOpts` in `cmd/internal/kube/util.go`).
+`kube inject` also sets `hostPID: true` and adds the hostPath volumes the mounts name (`sys-kernel-debug`, `host-proc`; `httpsCaptureHostPaths` in the same file) to the pod.
 The Helm and Terraform fragments carry only the container, so they print what to add to the pod spec.
+The sidecar, in all three, runs under the runtime's default seccomp profile; it has no `SYS_ADMIN`, so that needs a runtime that allows `bpf` and `perf_event_open` with `BPF` and `PERFMON`, such as containerd 1.6.9 or newer.
 The programs only observe: they never change syscalls or packets, and the kernel verifier checks them before they load.
 
 ## 7. Privacy

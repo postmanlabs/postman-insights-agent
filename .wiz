@@ -13,18 +13,18 @@ ignores:
       boundary. Pods without hostAliases use standard Kubernetes DNS (CoreDNS),
       which is the correct and expected behaviour. Adding empty hostAliases: []
       to every pod spec would be cargo-cult compliance with no security benefit.
-      These are test workloads; production DaemonSet manifests are equally exempt
-      for the same reason.
+      These are test workloads; the published DaemonSet manifests are equally
+      exempt for the same reason.
 
   - id: "154c69a0-5907-4f3a-9108-6bd66f42c88b"
     reason: >
       The eBPF-based HTTPS capture feature requires hostPath mounts to
       /sys/kernel/debug (read-only, for uprobe/tracepoint attachment) and
-      /sys/fs/bpf (read-write, for BPF map pinning), and /proc (read-only, at
-      /host/proc, to find the pods' processes, network namespaces and TLS
-      libraries). These are the same mounts required by Cilium, Falco, and the
-      Datadog Agent. /sys/kernel/debug and /proc are mounted read-only,
-      mitigating write risk. There is no alternative — eBPF
-      programs cannot be attached without access to the kernel debug filesystem.
+      /proc (read-only, at /host/proc, to find the pods' processes, network
+      namespaces and TLS libraries); the manifest also mounts /var/run/netns
+      and the containerd socket. These are the same mounts required by
+      Cilium, Falco, and the Datadog Agent. All are mounted read-only,
+      mitigating write risk. There is no alternative - eBPF programs cannot
+      be attached without access to the kernel debug filesystem.
     resources:
-      - "test/e2e/agent-daemonset-prod.yaml"
+      - "test/e2e/agent/published-daemonset-ebpf.yaml"

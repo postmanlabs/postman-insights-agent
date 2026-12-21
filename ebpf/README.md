@@ -43,7 +43,7 @@ sudo ./bin/postman-insights-agent apidump --enable-https-capture ...
 ### Images
 
 - `build-scripts/Dockerfile.ebpf`: the agent with eBPF and the Java capture files in `/opt/postman` (built by `build-scripts/java-capture-files.sh`), as the DaemonSet runs it; the kind tests use it.
-- `build-scripts/Dockerfile.ebpf-bin`: the static eBPF binary only (`make docker-build-ebpf`).
+- `build-scripts/Dockerfile.ebpf-bin`: the static eBPF binary with `LICENSE` and `NOTICE` (`make docker-build-ebpf`).
 
 ## Testing
 
@@ -53,7 +53,7 @@ sudo ./bin/postman-insights-agent apidump --enable-https-capture ...
   In the dev container: `build-scripts/dev-container.sh run 'make test-ebpf'`.
 - The real-JVM tests (`TestNodeCollectorJVM*`) also need a JDK, the Java agent jar and the test apps; they skip without them.
   See "Building and testing" in [`java-agent/README.md`](../java-agent/README.md).
-- End to end, in kind by default: `test/e2e/deploy-java-service.sh` (Java, through the production DaemonSet path) and [`test/e2e/SERVICE-TEST-GUIDE.md`](../test/e2e/SERVICE-TEST-GUIDE.md) (Node.js and .NET).
+- End to end, in kind by default: `test/e2e/deploy-java-service.sh` (Java, with the published eBPF DaemonSet manifest) and [`test/e2e/SERVICE-TEST-GUIDE.md`](../test/e2e/SERVICE-TEST-GUIDE.md) (Node.js and .NET).
 
 ## Package layout
 

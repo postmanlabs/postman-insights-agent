@@ -40,11 +40,11 @@ kubectl exec -n test-apps deploy/dotnet-service -- dotnet /app/client/DotnetClie
 By hand, after sending requests:
 
 ```bash
-kubectl logs -n postman-insights daemonset/postman-insights-agent --since=2m \
+kubectl logs -n postman-insights-namespace daemonset/postman-insights-agent --since=2m \
   | grep -E 'attached libssl uprobes|ebpf-stats: pod=dotnet-service'
 ```
 
-The agent does not log the requests themselves; the endpoints appear in Postman Insights under the cluster `INSIGHTS_CLUSTER_NAME` of the deploy script (`pia-kind-test` on kind).
+The agent does not log the requests themselves; the endpoints appear in Postman Insights under the cluster `INSIGHTS_CLUSTER_NAME` of the deploy script (`pia-kind-test-<UTC date>` on kind).
 
 Pod logs (app + kubectl timestamps):
 

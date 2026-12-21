@@ -51,8 +51,13 @@ It is opt-in and Linux-only.
 - `--enable-https-capture` on `kube run` (DaemonSet) or `apidump` turns it on.
 - It captures OpenSSL (`libssl`, shared or linked into Node.js) and, in preview, Java: as a DaemonSet the agent loads a Java agent into running JVMs; elsewhere the JVMs need `-javaagent`.
   `--https-libraries=openssl` turns Java capture off.
-- Requirements: Linux 5.8 or newer (RHEL 8 and its rebuilds on 4.18 work through Red Hat's eBPF backports), `CAP_BPF` and `CAP_PERFMON` (or `CAP_SYS_ADMIN` on older kernels), `hostPID`, and access to `/sys/kernel/debug`, `/sys/fs/bpf` and the host's `/proc`.
+- Requirements: Linux 5.10 or newer (tested on 5.10, 5.15, 6.1 and 6.12; older distribution kernels with eBPF backports, such as RHEL 8, may work but are not tested), `CAP_BPF` and `CAP_PERFMON` (or `CAP_SYS_ADMIN` on older kernels), `hostPID`, and read-only access to `/sys/kernel/debug` and the host's `/proc`.
 - Java also needs `CAP_SYS_PTRACE`; without it the agent captures OpenSSL only.
   Loading the Java agent into running JVMs (DaemonSet) also needs `CAP_SETUID` and `CAP_SETGID`, to run the `postman-insights-jvm-attach` helper as each JVM's user; without them, JVMs started with `-javaagent` are still captured.
 
 How it works, its limits and why each permission is needed: [`docs/https-capture-design.md`](docs/https-capture-design.md).
+
+## License
+
+Copyright 2021-present Postman, Inc.
+Licensed under the Apache License 2.0; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).

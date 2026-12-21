@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
+// Copyright The OpenTelemetry Authors
 //
-// libssl uprobes — Phase 1 of HTTPS capture for the Postman Insights Agent.
+// Derived from bpf/generictracer/libssl.c of OpenTelemetry eBPF
+// Instrumentation (https://github.com/open-telemetry/opentelemetry-ebpf-instrumentation),
+// licensed under the Apache License, Version 2.0. Modified by Postman, Inc.:
+// simplified as described below, with its own SSL-to-fd tracking
+// (SSL_set_fd), a per-process rate cap and a pid filter. See the NOTICE file
+// at the root of this repository.
+//
+// libssl uprobes - Phase 1 of HTTPS capture for the Postman Insights Agent.
 //
 // Architecture (mirrors OBI bpf/generictracer/libssl.c, simplified):
 //
@@ -145,9 +153,10 @@ static __always_inline void counter_inc(__u32 idx, __u64 by) {
 //   Key:   tgid (__u32)
 //   Value: bucket { tokens, _pad }
 //
-// We use __sync_fetch_and_sub for the atomic decrement so multi-CPU access
-// is safe. If a PID isn't in the map (e.g. wasn't refilled yet), default to
-// "unlimited" — favours availability over strictness.
+// The take is a plain read of the count, then an atomic decrement whose
+// result is unused (see rate_take). If a PID isn't in the map (e.g. wasn't
+// refilled yet), default to "unlimited" - favours availability over
+// strictness.
 struct rate_bucket {
     __s64 tokens;                         // signed, see rate_take
 };
@@ -167,14 +176,18 @@ static __always_inline int rate_take(__u32 tgid) {
     if (!b) {
         return 1;  // unknown PID — don't drop; let userspace catch up
     }
-    // __sync_fetch_and_sub returns the OLD value. At zero or less the bucket
-    // is empty: reject, and give the token back. tokens is signed, so a take
-    // racing on another CPU in between sees a negative count and fails too,
-    // rather than an unsigned count wrapped around to "full".
-    if (__sync_fetch_and_sub(&b->tokens, 1) <= 0) {
-        __sync_fetch_and_add(&b->tokens, 1);
+    // At zero or less the bucket is empty: reject. Otherwise take a token
+    // with an atomic add whose result is unused. That compiles to the plain
+    // atomic add every kernel and JIT supports; a fetching atomic (one that
+    // returns the old value) needs 5.12 on x86_64 and about 5.18 on arm64.
+    // CPUs racing on the last token can each take one, so the cap is
+    // approximate by at most the number of CPUs per refill. tokens is
+    // signed, so the count then dips below zero and never wraps around to
+    // "full".
+    if (*(volatile __s64 *)&b->tokens <= 0) {
         return 0;
     }
+    __sync_fetch_and_add(&b->tokens, -1);
     return 1;
 }
 
@@ -293,6 +306,43 @@ int BPF_UPROBE(uprobe_ssl_free, void *ssl) {
     __u32 tgid = id >> 32;
     struct ssl_fd_key k = { .tgid = tgid, .ssl = (__u64)ssl };
     bpf_map_delete_elem(&ssl_ctx_to_fd, &k);
+    return 0;
+}
+
+// SSL_new — a new connection's SSL*. Userspace keys a connection's parser
+// state by (pid, SSL*), and servers such as nginx get a freed SSL*'s address
+// back for the next connection, which must not inherit the last one's state
+// (an HTTP/1.1 connection fed to the previous connection's HTTP/2 decoder is
+// lost whole). SSL_new, not SSL_free, marks the boundary: SSL_free only
+// destroys the object when its last reference goes (SSL_up_ref), while an
+// address can only come back from SSL_new. Not rate-capped: it is one small
+// event per connection, and a dropped one leaves the old state behind until
+// the adapter's idle timeout.
+// SSL *SSL_new(SSL_CTX *ctx);
+SEC("uretprobe/SSL_new")
+int BPF_URETPROBE(uretprobe_ssl_new, void *ssl) {
+    __u64 id = bpf_get_current_pid_tgid();
+    __u32 tgid = id >> 32;
+    if (!ssl || !pid_allowed(tgid)) return 0;
+
+    struct control_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e) {
+        counter_inc(1, 1);  // ringbuf full — dropped
+        return 0;
+    }
+    e->ts_ns        = bpf_ktime_get_ns();
+    e->pid          = tgid;
+    e->tid          = (__u32)id;
+    e->ssl_ctx      = (__u64)ssl;
+    e->len_total    = 0;
+    e->len_captured = 0;
+    e->fd           = -1;
+    e->direction    = DIR_EGRESS;         // unused for control events
+    e->kind         = EVENT_KIND_SSL_NEW;
+    __builtin_memset(e->_pad, 0, sizeof(e->_pad));
+    e->netns        = current_netns();
+    __builtin_memset(&e->tuple, 0, sizeof(e->tuple));
+    bpf_ringbuf_submit(e, 0);
     return 0;
 }
 

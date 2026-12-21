@@ -1,4 +1,4 @@
-.PHONY: clean build test mock dev-shell dev-build dev-down docker-build docker-build-ebpf generate-ebpf
+.PHONY: clean build test mock dev-shell dev-build dev-down docker-build docker-build-ebpf generate-ebpf check-license-headers third-party-notices
 
 .DEFAULT_GOAL := build
 
@@ -41,10 +41,10 @@ endif
 	go build -tags "$(BUILD_TAGS)" -o bin/postman-insights-agent .
 
 docker-build:
-	docker build --target bin --output type=local,dest=bin,include=/postman-insights-agent --provenance false -f build-scripts/Dockerfile .
+	docker build --target bin --output type=local,dest=bin --provenance false -f build-scripts/Dockerfile .
 
 docker-build-ebpf:
-	docker build --target bin --output type=local,dest=bin,include=/postman-insights-agent --provenance false -f build-scripts/Dockerfile.ebpf-bin .
+	docker build --target bin --output type=local,dest=bin --provenance false -f build-scripts/Dockerfile.ebpf-bin .
 
 # --- Dev-container shortcuts for HTTPS-via-eBPF work on macOS. ---
 dev-build:
@@ -77,6 +77,16 @@ mock:
 
 test: mock
 	go test ./...
+
+# Only the BPF programs carry an SPDX line, and they declare "GPL"; see the script.
+check-license-headers:
+	build-scripts/check-license-headers.sh
+
+# Third-party licence notices for the eBPF agent and the attach helper, in
+# bin/licenses. Fails on a dependency whose licence is unknown or not allowed;
+# see the script. Needs go-licenses (go install github.com/google/go-licenses/v2@v2.0.1).
+third-party-notices:
+	GOOS=linux build-scripts/third-party-notices.sh --tags insights_bpf --bpf bin/licenses . ./cmd/postman-insights-jvm-attach
 
 # eBPF code sits behind the insights_bpf tag, so `make test` never compiles it.
 # Run the tagged tests explicitly. Requires a Linux host with the eBPF toolchain

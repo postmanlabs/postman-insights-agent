@@ -30,8 +30,8 @@ var (
 	onboardSystemEnv     string
 
 	// HTTPS-via-eBPF onboarding flag. When set, the generated container spec
-	// requests CAP_BPF + CAP_PERFMON, mounts /sys/kernel/debug + /sys/fs/bpf
-	// + /host/proc, and the agent runs with --enable-https-capture. Customers
+	// requests CAP_BPF + CAP_PERFMON, mounts /sys/kernel/debug and /host/proc
+	// read-only, and the agent runs with --enable-https-capture. Customers
 	// who don't need HTTPS keep the minimal NET_RAW posture.
 	onboardEnableHTTPSCapture bool
 	// onboardHTTPSLibraries is --https-libraries for the generated agent.

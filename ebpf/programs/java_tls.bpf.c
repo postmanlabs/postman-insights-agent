@@ -82,12 +82,12 @@ struct {
 // Takes one event from tgid's bucket in buckets, which holds cap events per
 // window_ns; returns 0 when the bucket is empty.
 //
-// tokens is signed, and an empty bucket is restored after a failed take: a
-// take racing on another CPU then sees zero or less and fails too, so the
-// count can dip below zero for an instant but never wraps around to "full".
+// tokens is signed: CPUs racing on the last token can each take one, so the
+// count can dip below zero but never wraps around to "full".
 // Only one CPU creates a bucket; the others take from it. Two CPUs can both
-// start a new window, each with a full bucket: the cap is approximate there,
-// by at most the number of CPUs per window, and never unbounded.
+// start a new window, each with a full bucket. Each case can let through at
+// most one extra event per CPU, so a window admits at most the cap plus twice
+// the number of CPUs, and never an unbounded number.
 static __always_inline int bucket_take(void *buckets, __u32 tgid, __s64 cap, __u64 window_ns) {
     __u64 now = bpf_ktime_get_ns();
     struct java_rate_bucket *b = bpf_map_lookup_elem(buckets, &tgid);
@@ -107,10 +107,12 @@ static __always_inline int bucket_take(void *buckets, __u32 tgid, __s64 cap, __u
         b->tokens = cap - 1;
         return 1;
     }
-    if (__sync_fetch_and_sub(&b->tokens, 1) <= 0) {
-        __sync_fetch_and_add(&b->tokens, 1);
+    // Read, then an atomic add whose result is unused: see rate_take in
+    // libssl.bpf.c for why this avoids a fetching atomic.
+    if (*(volatile __s64 *)&b->tokens <= 0) {
         return 0;
     }
+    __sync_fetch_and_add(&b->tokens, -1);
     return 1;
 }
 
@@ -153,11 +155,6 @@ static __always_inline void java_counter_inc(__u32 idx, __u64 by) {
         *v += by;  // per-CPU array; no atomic needed
     }
 }
-
-// Set from userspace at load time. 1 = accept frames only from netns in
-// java_netns (NodeCollector); 0 = accept frames from every process
-// (standalone apidump, which captures the whole host).
-volatile const __u32 enforce_netns_allowlist = 1;
 
 // Set from userspace at load time: 1 when this kernel rejects pwritev2's
 // RWF_NOAPPEND flag (it was added in Linux 6.9). musl's pwrite() first tries
@@ -693,7 +690,7 @@ static __always_inline int handle_frame(const __u8 *buf, __u64 count) {
     java_counter_inc(JAVA_CTR_FRAMES_SEEN, 1);
 
     __u32 netns = current_netns();
-    if (enforce_netns_allowlist && !bpf_map_lookup_elem(&java_netns, &netns)) {
+    if (!bpf_map_lookup_elem(&java_netns, &netns)) {
         java_counter_inc(JAVA_CTR_NETNS_REJECTED, 1);
         return 0;
     }

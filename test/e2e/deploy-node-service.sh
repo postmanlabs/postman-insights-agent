@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # End-to-end check of OpenSSL HTTPS capture of a Node.js service in a
-# cluster (kind by default), through the production DaemonSet path (kube run
-# --enable-https-capture, agent-daemonset-prod.yaml).
+# cluster (kind by default), with the agent deployed from the published eBPF
+# DaemonSet manifest (test/e2e/agent).
 #
 # Deploys node-service (HTTPS on 8443, gRPC-TLS on 8446) and the agent, sends
 # HTTPS requests to it, and checks the agent's ebpf-stats line for its pod:
 # the libssl uprobes captured its requests and responses, parsed into HTTP
 # messages. Captures also appear in Postman Insights under the cluster
-# INSIGHTS_CLUSTER_NAME (pia-kind-test). For gRPC and requests from your
+# INSIGHTS_CLUSTER_NAME (see lib.sh). For gRPC and requests from your
 # machine, see test/e2e/SERVICE-TEST-GUIDE.md.
 #
 # Prerequisites: docker, kubectl, and kind for a kind cluster; a Postman

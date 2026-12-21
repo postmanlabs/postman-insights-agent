@@ -6,6 +6,7 @@ import (
 	"github.com/postmanlabs/postman-insights-agent/cmd/internal/kube/daemonset"
 	"github.com/postmanlabs/postman-insights-agent/ebpf"
 	"github.com/postmanlabs/postman-insights-agent/printer"
+	"github.com/postmanlabs/postman-insights-agent/util"
 	"github.com/spf13/cobra"
 )
 
@@ -74,7 +75,7 @@ func init() {
 		&reproMode,
 		"repro-mode",
 		false,
-		"Enable Repro Mode to capture request and response payloads for debugging.",
+		"Enable repro mode to send the request and response payloads of error (4xx and 5xx) responses to Postman, after redaction. See "+util.ReproModeDocsURL,
 	)
 
 	// Discovery mode flags
@@ -108,8 +109,9 @@ func init() {
 		nil,
 		"Labels that exclude pods from capture (key=value pairs).",
 	)
-	// HTTPS capture flags — require the agent pod to have hostPID:true,
-	// CAP_BPF + CAP_PERFMON, and /host/proc + /sys/fs/bpf volume mounts.
+	// HTTPS capture flags - require the agent pod to have hostPID:true,
+	// CAP_BPF + CAP_PERFMON, and read-only /host/proc and /sys/kernel/debug
+	// volume mounts.
 	// See "Permissions" in docs/https-capture-design.md for the required pod spec.
 	runCmd.PersistentFlags().BoolVar(
 		&enableHTTPSCapture,
