@@ -152,6 +152,8 @@ The programs only observe: they never change syscalls or packets, and the kernel
 
 HTTPS capture lets the agent see east-west traffic between services, which tends to carry service tokens and internal payloads that never crossed the edge as HTTP.
 Captured messages go through the same witness and redaction path as HTTP capture: `Authorization` values are obfuscated, and `data_masks` redacts its sensitive keys and value patterns (`data_masks/redaction_config.yaml`) before anything leaves the host.
+HTTP/2 `:path` is split into path and query as an HTTP/1 request line is (`url.ParseRequestURI`), so query values are redacted like any query; a request whose `:path` does not parse is dropped and counted as `h2_bad_paths` in `ebpf-stats`.
+Path segments themselves are uploaded as captured, over both protocols: a token in the path (`/reset/<token>`) is not obfuscated, unless it matches a `data_masks` value pattern.
 Payloads are capped per read and write (section 5), and plaintext stays on the node until redacted: the BPF ring buffer is readable only by the agent that loaded the programs.
 There is no headers-only mode and no dry run yet: with HTTPS capture on, payloads up to the cap are captured.
 

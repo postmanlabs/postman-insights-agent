@@ -129,6 +129,10 @@ type h2State struct {
 	// dynamic-table state. Exposed via HPACKErrors() for telemetry.
 	hpackErrors uint64
 
+	// badPaths counts requests dropped because their :path is not a valid
+	// request-target. Read and reset by takeBadPaths.
+	badPaths uint64
+
 	// hpackDesynced latches true after the first HPACK decode failure. A
 	// decode failure proves the encoder's dynamic table diverged from ours
 	// (we attached mid-connection and missed the inserts that populated it).
@@ -925,7 +929,11 @@ func (s *h2State) emit(st *h2Stream, streamID uint32, now time.Time, ifaceTag st
 	if st.method != "" {
 		// Request.
 		st.finalizeRequestMeta()
-		u := &url.URL{Path: st.path}
+		u, err := parseH2RequestURL(st.path)
+		if err != nil {
+			s.badPaths++
+			return akinet.ParsedNetworkTraffic{}, false
+		}
 		if st.scheme != "" {
 			u.Scheme = st.scheme
 		}
@@ -961,6 +969,28 @@ func (s *h2State) emit(st *h2Stream, streamID uint32, now time.Time, ifaceTag st
 		return pnt, true
 	}
 	return akinet.ParsedNetworkTraffic{}, false
+}
+
+// parseH2RequestURL parses :path into a URL the way HTTP/1 parses its
+// request-target (http.ReadRequest uses url.ParseRequestURI), so the query
+// lands in RawQuery and is redacted like any query, instead of staying in
+// Path, which is uploaded as the path template. A request without :path
+// (CONNECT) gets an empty URL. A :path HTTP/1 would reject returns an error,
+// and the caller drops the request: keeping the raw string in Path would
+// upload its query unredacted.
+func parseH2RequestURL(path string) (*url.URL, error) {
+	if path == "" {
+		return &url.URL{}, nil
+	}
+	return url.ParseRequestURI(path)
+}
+
+// takeBadPaths returns the number of requests dropped for an invalid :path
+// since the last call.
+func (s *h2State) takeBadPaths() uint64 {
+	n := s.badPaths
+	s.badPaths = 0
+	return n
 }
 
 // finalizeRequestMeta backfills pseudo-headers gRPC clients sometimes omit
