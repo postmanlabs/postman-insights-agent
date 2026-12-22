@@ -387,6 +387,9 @@ func TestNodeCollectorJavaOffWithoutHostNetns(t *testing.T) {
 	if got, want := nc.Libraries(), (Libraries{OpenSSL: true}); got != want {
 		t.Errorf("libraries %s, want %s", got, want)
 	}
+	if got := nc.MaxCaptureBytes(); got != 16384 {
+		t.Errorf("payload cap %d, want 16384", got)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { _ = nc.Run(ctx) }()

@@ -126,9 +126,7 @@ type NodeCollectorConfig struct {
 // captures without Java (Libraries). It fails when that leaves nothing to
 // capture.
 func NewNodeCollector(cfg NodeCollectorConfig) (*NodeCollector, error) {
-	if cfg.MaxCaptureBytes == 0 {
-		cfg.MaxCaptureBytes = 4096
-	}
+	cfg.MaxCaptureBytes = cfg.maxCaptureBytes()
 	if cfg.FlowIdleTimeout == 0 {
 		cfg.FlowIdleTimeout = 30 * time.Second
 	}

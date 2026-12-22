@@ -202,7 +202,9 @@ func TestPrepareHTTPSCapture(t *testing.T) {
 	assert.Nil(t, prepareHTTPSCapture(&a), "HTTPS capture off")
 
 	// The DaemonSet chose the pod's libraries, and the NodeCollector loaded
-	// the programs for the node.
+	// the programs for the node. A NodeCollector with a payload cap needs
+	// loaded programs; the ebpf tests check its default and override. Here
+	// the zero-value collector's cap must win over BodySizeCap.
 	a.HTTPS.Enabled = true
 	a.HTTPS.Libraries = ebpf.Libraries{Java: true}
 	a.HTTPS.NodeCollector = &ebpf.NodeCollector{}
@@ -211,6 +213,7 @@ func TestPrepareHTTPSCapture(t *testing.T) {
 	if assert.NotNil(t, h) {
 		assert.Equal(t, ebpf.Libraries{Java: true}, h.libraries)
 		assert.Equal(t, a.HTTPS.NodeCollector.MaxCaptureBytes(), h.bodyCap)
+		assert.NotEqual(t, a.HTTPS.BodySizeCap, h.bodyCap, "the NodeCollector's cap, not BodySizeCap")
 		assert.Nil(t, h.standalone)
 	}
 }
