@@ -18,7 +18,7 @@
 #   export POSTMAN_ENV=BETA POSTMAN_INSIGHTS_API_KEY="$POSTMAN_API_KEY_BETA"
 #   ./test/e2e/deploy-node-service.sh              # build images, deploy, check
 #   ./test/e2e/deploy-node-service.sh --skip-build # reuse the images on the nodes
-#   ./test/e2e/deploy-node-service.sh --static     # node's own static BoringSSL
+#   ./test/e2e/deploy-node-service.sh --static     # node's own static OpenSSL
 set -euo pipefail
 
 # shellcheck source=lib.sh

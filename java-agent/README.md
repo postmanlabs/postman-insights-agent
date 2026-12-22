@@ -95,6 +95,6 @@ The build arg `AGENT_VERSION` of `Dockerfile.ebpf` sets the jar's version; relea
 
 ## Use with the Insights Agent
 
-Java HTTPS capture is in preview, and on by default with `--enable-https-capture` (`--https-libraries=openssl` turns it off).
+Java HTTPS capture is on by default with `--enable-https-capture` (`--https-libraries=openssl` turns it off).
 As a DaemonSet (`kube run`), the Insights Agent loads the agent into running JVMs; as a sidecar (`apidump`), the JVMs need `-javaagent` with a copy of the jar.
 How the Insights Agent writes the control file, loads the agent, removes other versions' copies and reports each JVM: "Java capture" in [`docs/https-capture-design.md`](../docs/https-capture-design.md).
