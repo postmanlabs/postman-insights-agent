@@ -137,17 +137,17 @@ A recovered panic also drops the flow and is counted in `h2_dropped_flows` / `eb
 | `BPF` and `PERFMON` | load programs, attach uprobes and tracepoints; `SYS_ADMIN` also allows this, so a DaemonSet, which has it, captures HTTPS without them |
 | `SYS_ADMIN` (DaemonSet) | enter each pod's network namespace, to open pcap on its interfaces and read its listening ports, as for plain HTTP |
 | `hostPID` and the host's `/proc` at `/host/proc` | see the node's processes, with the PIDs the kernel reports |
-| `/sys/kernel/debug` (read-only) | tracepoint ids; the agent pins no BPF objects, so it needs no `/sys/fs/bpf` |
+| `/sys/kernel/debug` (read-only; Java) | the Java programs' tracepoint ids; the agent pins no BPF objects, so it needs no `/sys/fs/bpf` |
 | the CRI socket (DaemonSet) | map containers to their network namespaces |
 | `SYS_PTRACE` (DaemonSet; Java in a sidecar) | open other processes' `/proc/<pid>/ns/net`, write the control file of a JVM running as another user, read JVMs' `/proc/<pid>/maps` |
 | `SETUID` and `SETGID` (Java, DaemonSet) | run the attach helper as each JVM's user and group |
 
-Without `SYS_ADMIN` or `SYS_PTRACE`, a DaemonSet captures nothing, plain HTTP included; without `SETUID` and `SETGID`, it does not load the Java agent into running JVMs, and still captures JVMs started with `-javaagent`.
+Without `SYS_ADMIN` or `SYS_PTRACE`, a DaemonSet on containerd, which gives each pod's network namespace as `/proc/<pid>/ns/net`, captures nothing, plain HTTP included; without `SETUID` and `SETGID`, it does not load the Java agent into running JVMs, and still captures JVMs started with `-javaagent`.
 `kube inject`, `kube helm-fragment` and `kube tf-fragment` with `--enable-https-capture` generate the sidecar container with its read-only mounts and `BPF`, `PERFMON` and, with `java`, `SYS_PTRACE` (`SidecarOpts` in `cmd/internal/kube/util.go`).
 `kube inject` also sets `hostPID: true` and adds the hostPath volumes the mounts name (`sys-kernel-debug`, `host-proc`; `httpsCaptureHostPaths` in the same file) to the pod.
 The Helm and Terraform fragments carry only the container, so they print what to add to the pod spec.
 The sidecar, in all three, runs under the runtime's default seccomp profile, which allows `bpf` and `perf_event_open` with `BPF` and `PERFMON` from containerd 1.6.9.
-The generated sidecar has no `SYS_ADMIN`, and today its libssl uprobes do not attach without it (`perf_event_open` for the uprobe is denied), so HTTPS capture in a sidecar needs `SYS_ADMIN` added to the container.
+The generated sidecar has no `SYS_ADMIN`, and today its libssl uprobes do not attach without it (`perf_event_open` for the uprobe is denied), so OpenSSL capture in a sidecar needs `SYS_ADMIN` added to the container.
 The programs only observe: they never change syscalls or packets, and the kernel verifier checks them before they load.
 
 ## 7. Privacy

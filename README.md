@@ -51,10 +51,10 @@ It is opt-in and Linux-only.
 - `--enable-https-capture` on `kube run` (DaemonSet) or `apidump` turns it on.
 - It captures OpenSSL (`libssl`, shared or linked into Node.js) and Java: as a DaemonSet the agent loads a Java agent into running JVMs; elsewhere the JVMs need `-javaagent`.
   `--https-libraries=openssl` turns Java capture off.
-- Requirements: Linux 5.10 or newer (tested on 5.10, 5.15, 6.1 and 6.12; older distribution kernels with eBPF backports, such as RHEL 8, may work but are not tested), `CAP_BPF` and `CAP_PERFMON` (`CAP_SYS_ADMIN` also allows loading and attaching the programs), `hostPID`, and read-only access to `/sys/kernel/debug` and the host's `/proc`.
-- As a DaemonSet, the agent also needs `CAP_SYS_ADMIN` and `CAP_SYS_PTRACE`, as it does for plain HTTP: they let it open and enter each pod's network namespace, and without either it captures nothing.
+- Requirements: Linux 5.10 or newer (tested on 5.10, 5.15, 6.1 and 6.12; older distribution kernels with eBPF backports, such as RHEL 8, may work but are not tested), `CAP_BPF` and `CAP_PERFMON` (`CAP_SYS_ADMIN` also allows loading and attaching the programs), `hostPID`, read-only access to the host's `/proc`, and, for Java, read-only access to `/sys/kernel/debug`.
+- As a DaemonSet, the agent also needs `CAP_SYS_ADMIN` and `CAP_SYS_PTRACE`, as it does for plain HTTP: they let it open and enter each pod's network namespace, which containerd gives as `/proc/<pid>/ns/net`, and without either it captures nothing.
   Loading the Java agent into running JVMs also needs `CAP_SETUID` and `CAP_SETGID`, to run the `postman-insights-jvm-attach` helper as each JVM's user; without them, JVMs started with `-javaagent` are still captured.
-- The sidecar (`kube inject`, in preview) needs `CAP_SYS_PTRACE` for Java, and today `CAP_SYS_ADMIN`, which it does not add itself: without it the libssl uprobes do not attach.
+- The sidecar (`kube inject`, in preview) needs `CAP_SYS_PTRACE` for Java, and today, for OpenSSL, `CAP_SYS_ADMIN`, which it does not add itself: without it the libssl uprobes do not attach.
 
 How it works, its limits and why each permission is needed: [`docs/https-capture-design.md`](docs/https-capture-design.md).
 
