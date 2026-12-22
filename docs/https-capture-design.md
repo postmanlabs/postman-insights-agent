@@ -136,7 +136,7 @@ A recovered panic also drops the flow and is counted in `h2_dropped_flows` / `eb
 | Linux 5.10 or newer (tested on 5.10, 5.15, 6.1 and 6.12; older distribution kernels with eBPF backports, such as RHEL 8, may work but are not tested) | CO-RE programs, BPF ring buffer (5.8); the rate buckets avoid fetching atomics, which need 5.12 on x86_64 and about 5.18 on arm64; on an older kernel the agent logs that HTTPS capture needs 5.10 and keeps capturing HTTP |
 | `BPF` and `PERFMON` | load programs, attach uprobes and tracepoints; `SYS_ADMIN` also allows this, so a DaemonSet, which has it, captures HTTPS without them |
 | `SYS_ADMIN` (DaemonSet) | enter each pod's network namespace, to open pcap on its interfaces and read its listening ports, as for plain HTTP |
-| `hostPID` and the host's `/proc` at `/host/proc` | see the node's processes, with the PIDs the kernel reports |
+| `hostPID` and the host's `/proc` at `/host/proc` | see the node's processes, with the PIDs the kernel reports; for Java, write into each JVM's container through `/proc/<pid>/root` (the control file, a copy of the jar and the attach trigger, under `/tmp`), which the mount being read-only does not prevent |
 | `/sys/kernel/debug` (read-only; Java) | the Java programs' tracepoint ids; the agent pins no BPF objects, so it needs no `/sys/fs/bpf` |
 | the CRI socket (DaemonSet) | map containers to their network namespaces |
 | `SYS_PTRACE` (DaemonSet; Java in a sidecar) | open other processes' `/proc/<pid>/ns/net`, write the control file of a JVM running as another user, read JVMs' `/proc/<pid>/maps` |

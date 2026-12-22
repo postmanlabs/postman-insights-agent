@@ -25,7 +25,10 @@ ignores:
       manifest also mounts /var/run/netns and the containerd socket, to map
       containers to their processes and network namespaces. These are the
       same kinds of mounts Cilium, Falco, and the Datadog Agent use. The node
-      directories are mounted read-only. The containerd socket is mounted
+      directories are mounted read-only. That does not stop writes into
+      containers: through /proc/<pid>/root the agent writes into the /tmp of
+      each monitored JVM's container its control file, a copy of the Java
+      agent jar and the attach trigger file. The containerd socket is mounted
       read-only too, but that does not limit the requests sent over it: the
       agent has full CRI access, though it only reads container metadata.
     resources:
