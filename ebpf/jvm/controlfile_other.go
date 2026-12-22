@@ -11,3 +11,6 @@ func writeControl(*Process, []byte, bool) error {
 }
 
 func platformOps(string) (attachOps, error) { return nil, errAttachUnsupported }
+
+// missingSetIDCaps is the Linux capability check; attach is unsupported here.
+var missingSetIDCaps = func() []string { return nil }
