@@ -40,9 +40,14 @@ type Stats struct {
 	// ReassemblyGapFlushed counts TCP streams force-flushed because an
 	// expected-but-missing segment sat unfilled past the reassembler's
 	// timeout -- usually the downstream consequence of a kernel packet drop.
+	// TCPHoleSkipped counts missing bytes that reassembled deliveries skipped
+	// over, whether the reassembler gave up on a hole because of the flush
+	// timeout or because its page buffer filled up; any message in flight at
+	// a hole is cut short.
 	ZeroValuePacketTimestamp    uint64
 	LastPacketBeforeFirstPacket uint64
 	ReassemblyGapFlushed        uint64
+	TCPHoleSkipped              uint64
 
 	// A response we parsed successfully and then discarded because its
 	// pairing key -- derived from TCP ack/seq numbers -- did not match any
@@ -273,6 +278,12 @@ func (s *Stats) AddReassemblyGapFlushed(n uint64) {
 		return
 	}
 	atomic.AddUint64(&s.ReassemblyGapFlushed, n)
+}
+func (s *Stats) AddTCPHoleSkipped(n uint64) {
+	if s == nil {
+		return
+	}
+	atomic.AddUint64(&s.TCPHoleSkipped, n)
 }
 
 func (s *Stats) IncrRequestsFiltered() {
@@ -614,7 +625,8 @@ func (s *Stats) IncrPNTDropped(kind PNTKind) {
 type Snapshot struct {
 	PcapPacketsReceived, PcapPacketsDropped, PcapPacketsIfDropped uint64
 
-	ZeroValuePacketTimestamp, LastPacketBeforeFirstPacket, ReassemblyGapFlushed uint64
+	ZeroValuePacketTimestamp, LastPacketBeforeFirstPacket, ReassemblyGapFlushed,
+	TCPHoleSkipped uint64
 
 	RequestsFiltered, ResponsesFiltered               uint64
 	RequestsSampledOut, ResponsesSampledOut           uint64
@@ -669,6 +681,7 @@ func (s *Stats) Snapshot() Snapshot {
 		ZeroValuePacketTimestamp:    atomic.LoadUint64(&s.ZeroValuePacketTimestamp),
 		LastPacketBeforeFirstPacket: atomic.LoadUint64(&s.LastPacketBeforeFirstPacket),
 		ReassemblyGapFlushed:        atomic.LoadUint64(&s.ReassemblyGapFlushed),
+		TCPHoleSkipped:              atomic.LoadUint64(&s.TCPHoleSkipped),
 
 		RequestsFiltered:         atomic.LoadUint64(&s.RequestsFiltered),
 		ResponsesFiltered:        atomic.LoadUint64(&s.ResponsesFiltered),

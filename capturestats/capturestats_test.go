@@ -53,6 +53,7 @@ func TestNilStatsIsSafe(t *testing.T) {
 		s.IncrZeroValuePacketTimestamp()
 		s.IncrLastPacketBeforeFirstPacket()
 		s.AddReassemblyGapFlushed(1)
+		s.AddTCPHoleSkipped(1)
 		s.IncrResponsesDroppedNoMatchingRequest()
 		s.IncrRequestsRateLimited()
 		s.AddRequestKeysExpired(1)
