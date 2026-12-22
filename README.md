@@ -55,7 +55,7 @@ It is opt-in and Linux-only.
   The read-only `/proc` does not stop writes into containers: for Java the agent writes each JVM's control file under `/tmp` through `/proc/<pid>/root`, and as a DaemonSet also a copy of the Java agent jar; the attach helper, running as the JVM's user, creates its attach trigger in `/tmp` too.
 - As a DaemonSet, the agent also needs `CAP_SYS_ADMIN` and `CAP_SYS_PTRACE`, as it does for plain HTTP: they let it open and enter each pod's network namespace, which containerd gives as `/proc/<pid>/ns/net`, and without one of them it captures nothing.
   Loading the Java agent into running JVMs also needs `CAP_SETUID` and `CAP_SETGID`, to run the `postman-insights-jvm-attach` helper as each JVM's user; without them, JVMs started with `-javaagent` are still captured.
-- The sidecar (`kube inject`, in preview) needs `CAP_SYS_PTRACE` for Java, and for OpenSSL when the app runs as another user than the agent, which runs as root: without it the agent cannot read the app's `/proc/<pid>/maps`, so it finds no TLS library and captures nothing, without logging why.
+- The sidecar (`kube inject`, in preview) needs `CAP_SYS_PTRACE` for Java, and for OpenSSL when the app runs as another user than the agent, which runs as root by default (a pod-level `runAsUser` applies to the sidecar too): without it the agent cannot read the app's `/proc/<pid>/maps`, so it finds no TLS library and captures nothing, without logging why.
   `kube inject` adds `CAP_SYS_PTRACE` only with `java`.
   Today OpenSSL capture in a sidecar also needs `CAP_SYS_ADMIN`, which `kube inject` does not add: without it the libssl uprobes do not attach.
 

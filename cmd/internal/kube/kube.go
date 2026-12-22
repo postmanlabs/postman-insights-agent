@@ -51,7 +51,7 @@ func addOnboardingModeFlags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&onboardDiscoveryMode, "discovery-mode", false, "Enable auto-discovery without requiring a project ID.")
 	cmd.Flags().StringVar(&onboardServiceName, "service-name", "", "Override the auto-derived service name.")
 	cmd.Flags().StringVar(&onboardClusterName, "cluster-name", "", "Kubernetes cluster name (required for --discovery-mode). Used to uniquely identify the cluster and prevent data mixing across environments.")
-	cmd.Flags().BoolVar(&onboardEnableHTTPSCapture, "enable-https-capture", false, "Add the capabilities, hostPID and read-only host mounts for HTTPS capture to the sidecar.")
+	cmd.Flags().BoolVar(&onboardEnableHTTPSCapture, "enable-https-capture", false, "Set up the sidecar for HTTPS capture: capabilities and read-only host mounts (kube inject also adds hostPID and the volumes). OpenSSL capture also needs SYS_ADMIN, which is not added.")
 	cmd.Flags().StringSliceVar(&onboardHTTPSLibraries, httpsLibrariesFlag, nil, "TLS libraries to capture HTTPS from: openssl, java (in a sidecar, JVMs need -javaagent). Default: both.")
 	cmd.MarkFlagsMutuallyExclusive("workspace-id", "discovery-mode", "project")
 	cmd.MarkFlagsRequiredTogether("workspace-id", "system-env")

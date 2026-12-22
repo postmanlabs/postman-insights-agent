@@ -150,7 +150,7 @@ Kubernetes makes a `readOnly` hostPath mount read-only only at its top: mounts b
 The Helm and Terraform fragments carry only the container, so they print what to add to the pod spec.
 The sidecar, in all three, runs under the runtime's default seccomp profile, which allows `bpf` and `perf_event_open` with `BPF` and `PERFMON` from containerd 1.6.9.
 The generated sidecar has no `SYS_ADMIN`, and today its libssl uprobes do not attach without it (`perf_event_open` for the uprobe is denied), so OpenSSL capture in a sidecar needs `SYS_ADMIN` added to the container.
-Without `java` the generated sidecar has no `SYS_PTRACE` either, and it then finds no TLS library in an app that runs as another user than the agent (root): it cannot read the app's `/proc/<pid>/maps`, and logs nothing about it.
+Without `java` the generated sidecar has no `SYS_PTRACE` either, and it then finds no TLS library in an app that runs as another user than the agent (root by default; a pod-level `runAsUser` applies to the sidecar too): it cannot read the app's `/proc/<pid>/maps`, and logs nothing about it.
 The programs only observe: they never change syscalls or packets, and the kernel verifier checks them before they load.
 
 ## 7. Privacy
