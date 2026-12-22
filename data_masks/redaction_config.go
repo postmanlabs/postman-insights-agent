@@ -44,8 +44,28 @@ var sensitiveKeySubstrings = []string{
 // "access-token", "accessToken", "ACCESS_TOKEN" and the full-width
 // "ａｃｃｅｓｓ＿ｔｏｋｅｎ" are one name, and so are "user.ssn" and "user_ssn",
 // whether they come from the default list, the user's redaction settings or
-// the captured traffic. A name with no letters or digits normalizes to "".
+// the captured traffic. A name that is still percent-encoded is decoded first,
+// so "customer%2Dref" and "customer-ref" are one name too. A name with no
+// letters or digits normalizes to "".
 func normalizeFieldName(name string) string {
+	return foldFieldName(decodeFieldName(name))
+}
+
+// decodeFieldName percent-decodes the given name, as in "user%5Bpassword%5D".
+// A name that is not valid percent-encoding, such as "100%", is returned as it
+// is.
+func decodeFieldName(name string) string {
+	if !strings.Contains(name, "%") {
+		return name
+	}
+	if decoded, err := url.QueryUnescape(name); err == nil {
+		return decoded
+	}
+	return name
+}
+
+// foldFieldName is normalizeFieldName without the percent-decoding.
+func foldFieldName(name string) string {
 	if isASCII(name) {
 		var b strings.Builder
 		b.Grow(len(name))
@@ -87,7 +107,9 @@ type fieldNameForms struct {
 
 	// For a composite name such as "user[password]", "user[][password]" or
 	// "user.password", as Rails, PHP and JavaScript clients send them, its last
-	// part, normalized: "password". Empty when the name is not composite.
+	// part, normalized: "password". Array indices at the end are skipped, so
+	// the last part of "user[password][0]" is "password" too. Empty when the
+	// name is not composite.
 	last string
 }
 
@@ -95,20 +117,32 @@ type fieldNameForms struct {
 // that is still percent-encoded, such as "user%5Bpassword%5D", is decoded
 // first.
 func newFieldNameForms(name string) fieldNameForms {
-	if strings.Contains(name, "%") {
-		if decoded, err := url.QueryUnescape(name); err == nil {
-			name = decoded
-		}
-	}
+	name = decodeFieldName(name)
 
-	forms := fieldNameForms{whole: normalizeFieldName(name)}
+	forms := fieldNameForms{whole: foldFieldName(name)}
 	parts := strings.FieldsFunc(name, func(r rune) bool {
 		return r == '[' || r == ']' || r == '.'
 	})
 	if len(parts) > 1 {
-		forms.last = normalizeFieldName(parts[len(parts)-1])
+		for i := len(parts) - 1; i >= 0; i-- {
+			if !isArrayIndex(parts[i]) {
+				forms.last = foldFieldName(parts[i])
+				break
+			}
+		}
 	}
 	return forms
+}
+
+// isArrayIndex reports whether the given part of a composite name is a number,
+// as in "password[0]".
+func isArrayIndex(part string) bool {
+	for i := 0; i < len(part); i++ {
+		if part[i] < '0' || part[i] > '9' {
+			return false
+		}
+	}
+	return part != ""
 }
 
 // matchesAny reports whether either form of the name is in the given set of

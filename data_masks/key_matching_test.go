@@ -49,6 +49,11 @@ func TestFieldNameForms(t *testing.T) {
 		{"user[profile][new_password]", "userprofilenewpassword", "newpassword"},
 		{"user[password][]", "userpassword", "password"},
 		{"tokens[]", "tokens", ""},
+		{"password[0]", "password0", "password"},
+		{"user[password][0]", "userpassword0", "password"},
+		{"users[0][password]", "users0password", "password"},
+		{"user[0]", "user0", "user"},
+		{"items[0][1]", "items01", "items"},
 		{"100%", "100", ""}, // not valid percent-encoding: kept as captured
 	}
 	for _, tc := range testCases {
@@ -133,6 +138,7 @@ func TestKeyMatching_ResponseBodies(t *testing.T) {
 		{"form user[password] unencoded", "application/x-www-form-urlencoded", "user[email]=bob&user[password]=opq-PW-6666", "opq-PW-6666", true},
 		{"form password change", "application/x-www-form-urlencoded", "user[current_password]=opq-PW-7777", "opq-PW-7777", true},
 		{"form password confirmation", "application/x-www-form-urlencoded", "user[password_confirmation]=opq-PW-8888", "opq-PW-8888", true},
+		{"form indexed array", "application/x-www-form-urlencoded", "password%5B0%5D=opq-PW-1313&user%5Bpassword%5D%5B0%5D=opq-PW-1414", "opq-PW-1", true},
 		{"JSON user.password", "application/json", `{"user.password":"opq-PW-9999"}`, "opq-PW-9999", true},
 		{"JSON percent-encoded key", "application/json", `{"user%5Bpassword%5D":"opq-PW-0000"}`, "opq-PW-0000", true},
 		{"JSON nested object", "application/json", `{"user":{"password":"opq-PW-1212"}}`, "opq-PW-1212", true},
@@ -289,6 +295,20 @@ func TestKeyMatching_CompositeUserFieldNames(t *testing.T) {
 	assert.NotContains(t, text, "opq-SSN-2222")
 	assert.Contains(t, text, "opq-SSN-3333")
 	assert.Contains(t, text, "opq-SSN-4444")
+}
+
+// A name in the user's settings that is percent-encoded matches the same name
+// captured encoded or decoded.
+func TestKeyMatching_PercentEncodedUserFieldName(t *testing.T) {
+	redactor := newKeyMatchingRedactor(t, []string{"customer%2Dref"})
+
+	for _, body := range []string{
+		`{"customer%2Dref":"opq-CR-1111"}`,
+		`{"customer-ref":"opq-CR-1111"}`,
+	} {
+		text := redactedText(t, redactor, errorResponse("application/json", body))
+		assert.NotContains(t, text, "opq-CR-1111", body)
+	}
 }
 
 // A name in the user's settings that has no letters or digits normalizes to ""
