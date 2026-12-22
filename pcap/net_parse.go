@@ -64,33 +64,31 @@ func (ctx *assemblerCtxWithSeq) GetCaptureInfo() gopacket.CaptureInfo {
 
 // tcpStreamFactory implements reassembly.StreamFactory.
 type tcpStreamFactory struct {
-	clock                  clockWrapper
-	fs                     akinet.TCPParserFactorySelector
-	sink                   ParsedNetworkTrafficSink
-	stats                  *capturestats.Stats
-	useSyntheticPairing    bool
-	directionHint          *DirectionHint
-	telemetryCountReporter func(string, uint64)
-	interfaceName          string
-	useTracking            bool
+	clock               clockWrapper
+	fs                  akinet.TCPParserFactorySelector
+	sink                ParsedNetworkTrafficSink
+	stats               *capturestats.Stats
+	useSyntheticPairing bool
+	directionHint       *DirectionHint
+	interfaceName       string
+	useTracking         bool
 }
 
-func newTCPStreamFactory(clock clockWrapper, sink ParsedNetworkTrafficSink, fs akinet.TCPParserFactorySelector, stats *capturestats.Stats, useSyntheticPairing bool, directionHint *DirectionHint, telemetryCountReporter func(string, uint64), iface string, useTracking bool) *tcpStreamFactory {
+func newTCPStreamFactory(clock clockWrapper, sink ParsedNetworkTrafficSink, fs akinet.TCPParserFactorySelector, stats *capturestats.Stats, useSyntheticPairing bool, directionHint *DirectionHint, iface string, useTracking bool) *tcpStreamFactory {
 	return &tcpStreamFactory{
-		clock:                  clock,
-		fs:                     fs,
-		sink:                   sink,
-		stats:                  stats,
-		useSyntheticPairing:    useSyntheticPairing,
-		directionHint:          directionHint,
-		telemetryCountReporter: telemetryCountReporter,
-		interfaceName:          iface,
-		useTracking:            useTracking,
+		clock:               clock,
+		fs:                  fs,
+		sink:                sink,
+		stats:               stats,
+		useSyntheticPairing: useSyntheticPairing,
+		directionHint:       directionHint,
+		interfaceName:       iface,
+		useTracking:         useTracking,
 	}
 }
 
 func (fact *tcpStreamFactory) New(netFlow, tcpFlow gopacket.Flow, _ *layers.TCP, _ reassembly.AssemblerContext) reassembly.Stream {
-	stream := newTCPStream(fact.clock, netFlow, fact.sink, fact.fs, fact.stats, fact.useSyntheticPairing, fact.directionHint, fact.telemetryCountReporter, fact.interfaceName)
+	stream := newTCPStream(fact.clock, netFlow, fact.sink, fact.fs, fact.stats, fact.useSyntheticPairing, fact.directionHint, fact.interfaceName)
 
 	if fact.useTracking {
 		return newTrackingTCPStream(stream)
@@ -186,7 +184,7 @@ func (p *NetworkTrafficParser) ParseFromInterface(
 	}
 
 	// Set up assembly
-	streamFactory := newTCPStreamFactory(p.clock, p, akinet.TCPParserFactorySelector(fs), p.stats, p.useSyntheticPairing, p.directionHint, p.telemetryCountReporter, interfaceName, p.trackMetadata)
+	streamFactory := newTCPStreamFactory(p.clock, p, akinet.TCPParserFactorySelector(fs), p.stats, p.useSyntheticPairing, p.directionHint, interfaceName, p.trackMetadata)
 	streamPool := reassembly.NewStreamPool(streamFactory)
 	assembler := reassembly.NewAssembler(streamPool)
 

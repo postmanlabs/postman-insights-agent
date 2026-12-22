@@ -153,3 +153,9 @@ func isHTTPParserFactory(factory akinet.TCPParserFactory) bool {
 	name := factory.Name()
 	return name == httpRequestParserFactoryName || name == httpResponseParserFactoryName
 }
+
+// Names reported by the akinet HTTP parser factories.
+const (
+	httpRequestParserFactoryName  = "HTTP/1.x Request Parser Factory"
+	httpResponseParserFactoryName = "HTTP/1.x Response Parser Factory"
+)

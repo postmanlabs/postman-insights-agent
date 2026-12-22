@@ -99,8 +99,7 @@ func LogCaptureDiagnostics(clientID, podName, serviceID string, stats *capturest
 	printer.Stderr.Infof(
 		"Capture diagnostics: client=%s pod=%s service=%s "+
 			"kernel[recv=%d drop=%d ifdrop=%d] "+
-			"parse[nil_ctx=%d bad_ctx=%d nil_ctx_after=%d zero_ts=%d ts_inverted=%d reassembly_gap_flushed=%d] "+
-			"discarded[req=%d resp=%d other=%d] "+
+			"parse[zero_ts=%d ts_inverted=%d reassembly_gap_flushed=%d tcp_hole_skipped=%d] "+
 			"chain[filtered_req=%d filtered_resp=%d sampled_out_req=%d sampled_out_resp=%d "+
 			"outbound_req=%d outbound_resp=%d resp_no_request=%d] "+
 			"resp_no_request_why[rate_limited=%d expired=%d active_stream=%d same_stream=%d "+
@@ -125,25 +124,16 @@ func LogCaptureDiagnostics(clientID, podName, serviceID string, stats *capturest
 		snap.PcapPacketsDropped,
 		snap.PcapPacketsIfDropped,
 
-		// Messages we refused to parse. nil_ctx and bad_ctx are the cases where
-		// the first byte carried no TCP sequence number, so we discarded the
-		// message rather than parsing it. reassembly_gap_flushed counts TCP
+		// Messages we refused to parse. reassembly_gap_flushed counts TCP
 		// streams the reassembler force-flushed because a sequence-number gap
 		// sat unfilled past its timeout -- usually the downstream consequence
-		// of a kernel packet drop.
-		snap.NilAssemblerContext,
-		snap.BadAssemblerContextType,
-		snap.NilAssemblerContextAfterParse,
+		// of a kernel packet drop. tcp_hole_skipped counts the size of the holes
+		// skipped (in bytes), from either that timeout or a full
+		// reassembly buffer, each one cutting short the message in flight.
 		snap.ZeroValuePacketTimestamp,
 		snap.LastPacketBeforeFirstPacket,
 		snap.ReassemblyGapFlushed,
-
-		// The same nil_ctx/bad_ctx failures, but split by which half we threw
-		// away. This is the pair to read for the "response starts in a later
-		// reassembly page" theory.
-		snap.DiscardedRequests,
-		snap.DiscardedResponses,
-		snap.DiscardedOther,
+		snap.TCPHoleSkipped,
 
 		// Traffic-proportional collector-chain drops, then responses we parsed
 		// and dropped for want of a matching request. The first six are
