@@ -50,6 +50,39 @@ func (b *parseBuffer) remaining() int64 {
 	return b.buf.Len() - b.cursor
 }
 
+// The mutable part of the flow
+type tcpFlowState struct {
+	// Non-nil if there is an active parser for this flow.
+	currentParser akinet.TCPParser
+
+	// Time associated with the first packet of the message being parsed
+	parseStart time.Time
+
+	// Time associated with the last packet of the message being parsed.
+	// This value is updated as more packets are processed.
+	parseEnd time.Time
+
+	// Accept-time synthetic pair allocation for currentParser, if any. Rolled
+	// back if the parse fails or is abandoned before a successful emit.
+	currentPairSeq  reassembly.Sequence
+	currentPairKind pairAllocKind
+
+	// How much data that was left unused when determining parser, awaiting for more data.
+	// This is a hack to flush data when the flow terminates before a parser has
+	// been selected since reassembled does not get invoked on stream end even if
+	// we use KeepFrom to keep data inside ScatterGather in a previous call to
+	// reassembled.
+	unparsedByteCnt int64
+}
+
+func (f *tcpFlowState) reset() {
+	*f = tcpFlowState{}
+}
+
+func (f *tcpFlowState) inParse() bool {
+	return f.currentParser != nil
+}
+
 // tcpFlow represents a uni-directional flow of TCP segments along with a
 // bidirectional ID that identifies the tcpFlow in the opposite direction.
 // Writes come from TCP assembler via tcpStream, while reads come from users
@@ -63,23 +96,7 @@ type tcpFlow struct {
 	// Netns-wide locals for Direction (shared across both flows).
 	directionHint *DirectionHint
 
-	// Non-nil if there is an active parser for this flow.
-	currentParser akinet.TCPParser
-
-	// Time associated with the first packet of the message being parsed
-	parseStart time.Time
-
-	// Accept-time synthetic pair allocation for currentParser, if any. Rolled
-	// back if the parse fails or is abandoned before a successful emit.
-	currentPairSeq  reassembly.Sequence
-	currentPairKind pairAllocKind
-
-	// How much data that was left unused when determining parser, awaiting for more data.
-	// This is a hack to flush data when the flow terminates before a parser has
-	// been selected since reassembled does not get invoked on stream end even if
-	// we use KeepFrom to keep data inside ScatterGather in a previous call to
-	// reassembled.
-	unparsedByteCnt int64
+	state tcpFlowState
 }
 
 func newTCPFlow(stream *tcpStream, nf, tf gopacket.Flow, directionHint *DirectionHint) *tcpFlow {
@@ -108,7 +125,7 @@ func (f *tcpFlow) reassembled(sg reassembly.ScatterGather) {
 	printer.V(6).Infof("reassembled with %d bytes, isEnd=%v\n", buf.remaining(), isEnd)
 
 	// Close terminated stream. Finish parsing whatever was in flight.
-	if isEnd && buf.remaining() == 0 && f.currentParser != nil {
+	if isEnd && buf.remaining() == 0 && f.state.currentParser != nil {
 		f.parseNext(&buf, isEnd, sg)
 	}
 
@@ -117,7 +134,7 @@ func (f *tcpFlow) reassembled(sg reassembly.ScatterGather) {
 	// complete message now: the next call only comes with this direction's next
 	// packet, so parsing one per call would never catch up on the backlog.
 	for buf.remaining() > 0 {
-		if f.currentParser == nil {
+		if !f.state.inParse() {
 			if !f.makeParser(sg, &buf, isEnd) {
 				return
 			}
@@ -132,7 +149,7 @@ func (f *tcpFlow) makeParser(sg reassembly.ScatterGather, buf *parseBuffer, isEn
 	fact, decision, discardFront := f.stream.factorySelector.Select(buf.buffer(), isEnd)
 	if discardFront > 0 {
 		printer.V(6).Infof("discarding %d bytes discarded by all parsers\n", discardFront)
-		f.handleUnparseable(sg.CaptureInfo(int(buf.pos())).Timestamp, discardFront)
+		f.handleUnparseable(timestampFromOffset(sg, buf.pos()), discardFront)
 		buf.advance(discardFront)
 	}
 
@@ -141,63 +158,47 @@ func (f *tcpFlow) makeParser(sg reassembly.ScatterGather, buf *parseBuffer, isEn
 		// Keep data for next reassembled call.
 		printer.V(6).Infof("NeedMoreData to determine parser\n")
 		sg.KeepFrom(int(buf.pos()))
-		f.unparsedByteCnt = buf.remaining()
+		f.state.unparsedByteCnt = buf.remaining()
+		if f.state.unparsedByteCnt > 0 {
+			f.state.parseStart = timestampFromOffset(sg, buf.pos())
+			f.state.parseEnd = timestampFromOffset(sg, buf.pos()+buf.remaining()-1)
+		}
 		return false
 	case akinet.Reject:
 		printer.V(6).Infof("Reject by all parsers\n")
-		f.unparsedByteCnt = 0
+		f.state.reset()
 		return false
 	case akinet.Accept:
 		printer.V(6).Infof("Accept by %s\n", fact.Name())
-		f.unparsedByteCnt = 0
+		f.state.unparsedByteCnt = 0
 
-		acForFirstByte := sg.AssemblerContext(int(buf.pos()))
-		ctx, ok := acForFirstByte.(*assemblerCtxWithSeq)
-		if !ok {
-			// Previously we errored in this case:
-			printer.V(6).Infof("received AssemblerContext %v without TCP seq info, treating %s data as raw bytes\n", acForFirstByte, fact.Name())
-			// but a user ran into quite a lot of them.  One theory is that this occurs when the HTTP response is in the
-			// second (or later) page of a reassembly buffer.  A test validates that, but there might be other causes
-			// that we don't yet understand.
-			// So, track the error count but don't spam the log.
-			if acForFirstByte == nil {
-				f.stream.stats.IncrNilAssemblerContext()
-			} else {
-				f.stream.stats.IncrBadAssemblerContextType()
-			}
-
-			// Also record which half of the exchange we just threw away. The
-			// counters above are shared by both directions, so on their own they
-			// cannot tell us whether we are losing requests or responses --
-			// which is the question, since a lost response leaves a witness with
-			// no response half while a lost request leaves no witness at all.
-			countDiscardedByParserKind(f.stream.stats, fact.Name())
-			switch fact.Name() {
-			case httpRequestParserFactoryName:
-				f.reportTelemetryEvent("pcap_parser_discarded_request")
-			case httpResponseParserFactoryName:
-				f.reportTelemetryEvent("pcap_parser_discarded_response")
-			}
-
-			f.handleUnparseable(sg.CaptureInfo(int(buf.pos())).Timestamp, int64(buf.remaining()))
+		ctx, _ := sg.AssemblerContext(int(buf.pos())).(*assemblerCtxWithSeq)
+		if ctx == nil {
+			// Should never happen, logic bug
+			printer.Errorf("makeParser: assembler context not found for offset %v\n", buf.pos())
+			f.handleUnparseable(time.Time{}, buf.remaining())
 			return false
 		}
+
 		if f.stream.pairSeq != nil && isHTTPParserFactory(fact) {
 			// Synthetic pairing: ignore real TCP seq/ack; use per-connection
 			// FIFO ordinal (see pairing.go). Scoped to HTTP/1.x only.
 			synthSeq, kind := f.stream.pairSeq.pairSeqForFactory(fact)
-			f.currentParser = fact.CreateParser(f.stream.bidiID, synthSeq, synthSeq)
-			f.currentPairSeq = synthSeq
-			f.currentPairKind = kind
+			f.state.currentParser = fact.CreateParser(f.stream.bidiID, synthSeq, synthSeq)
+			f.state.currentPairSeq = synthSeq
+			f.state.currentPairKind = kind
 		} else {
-			f.currentParser = fact.CreateParser(f.stream.bidiID, ctx.seq, ctx.ack)
-			f.currentPairKind = pairAllocNone
+			f.state.currentParser = fact.CreateParser(f.stream.bidiID, ctx.seq, ctx.ack)
+			f.state.currentPairKind = pairAllocNone
 		}
-		f.parseStart = ctx.GetCaptureInfo().Timestamp
+		f.state.parseStart = ctx.GetCaptureInfo().Timestamp
+		f.state.parseEnd = f.state.parseStart
 		return true
 	default:
+		// Should never happen, logic bug
 		printer.Errorf("unsupported decision type %s, treating data as raw bytes\n", decision)
 		f.handleUnparseable(sg.CaptureInfo(int(buf.pos())).Timestamp, buf.remaining())
+		f.state.reset()
 		return false
 	}
 }
@@ -205,85 +206,65 @@ func (f *tcpFlow) makeParser(sg reassembly.ScatterGather, buf *parseBuffer, isEn
 // Parses buf (starting at its current position) to produce the next message.
 // If parse is successful, it enqueues the message to the consumer.
 func (f *tcpFlow) parseNext(buf *parseBuffer, isEnd bool, sg reassembly.ScatterGather) {
-	pnc, unused, numBytesConsumed, err := f.currentParser.Parse(buf.buffer(), isEnd)
+	pnc, unused, numBytesConsumed, err := f.state.currentParser.Parse(buf.buffer(), isEnd)
 	buf.advance(buf.remaining() - unused.Len())
 
 	if err != nil {
 		// Parser failed, return all the bytes passed to the parser so at least we
 		// can still perform leak detection on the raw bytes.
-		f.handleUnparseable(f.parseStart, numBytesConsumed)
+		f.handleUnparseable(f.state.parseStart, numBytesConsumed)
 
 		f.rollbackCurrentPairSeq()
-		f.currentParser = nil
-		f.parseStart = time.Time{}
-
+		f.state.reset()
 		telemetry.RateLimitError("parser", err)
 	} else if pnc != nil {
 		// Parsing complete.
-		ac := sg.AssemblerContext(int(buf.pos() - 1))
-		var parseEnd time.Time
-		if ac != nil {
-			parseEnd = ac.GetCaptureInfo().Timestamp
-		} else {
-			// We could use time.Now() but because this case seems to
-			// appear when we have called FlushCloseOlderThan, it would
-			// probably be misleading.
-			// TODO: what else can we log here to help identify what's going on?
-			printer.V(6).Infof("AssemblerContext is nil for packet started at %v\n", f.parseStart)
-			f.stream.stats.IncrNilAssemblerContextAfterParse()
-			parseEnd = f.parseStart
+		if buf.pos() > 0 {
+			f.state.parseEnd = timestampFromOffset(sg, buf.pos()-1)
 		}
-		f.stream.sink.Enqueue(f.toPNT(f.parseStart, parseEnd, pnc))
-
-		f.currentPairKind = pairAllocNone
-		f.currentParser = nil
-		f.parseStart = time.Time{}
-	}
-}
-
-// Names passed here must already carry the pcap_ source prefix, the same as
-// this package's interval counters (pcap_packets_received): the caller hands us
-// an unprefixed reporter precisely because we name our own metrics.
-func (f *tcpFlow) reportTelemetryEvent(event string) {
-	if f.stream.telemetryCountReporter != nil {
-		f.stream.telemetryCountReporter(event, 1)
+		f.stream.sink.Enqueue(f.toPNT(f.state.parseStart, f.state.parseEnd, pnc))
+		f.state.reset()
+	} else {
+		// More data needed to parse. Keep track of parseEnd timestamp of the last
+		// byte parsed so far.
+		if buf.pos() > 0 {
+			f.state.parseEnd = timestampFromOffset(sg, buf.pos()-1)
+		}
 	}
 }
 
 func (f *tcpFlow) rollbackCurrentPairSeq() {
-	if f.stream.pairSeq != nil && f.currentPairKind != pairAllocNone {
-		f.stream.pairSeq.rollbackPairSeq(f.currentPairSeq, f.currentPairKind)
+	if f.stream.pairSeq != nil && f.state.currentPairKind != pairAllocNone {
+		f.stream.pairSeq.rollbackPairSeq(f.state.currentPairSeq, f.state.currentPairKind)
 	}
-	f.currentPairKind = pairAllocNone
+	f.state.currentPairKind = pairAllocNone
 }
 
 // Marks this flow as finished.
 func (f *tcpFlow) reassemblyComplete() {
-	if f.currentParser != nil {
+	if f.state.currentParser != nil {
 		// We were in the middle of parsing something, give up.
-		pnc, unused, numBytesConsumed, err := f.currentParser.Parse(memview.New(nil), true)
+		pnc, unused, numBytesConsumed, err := f.state.currentParser.Parse(memview.New(nil), true)
 		if err != nil {
-			f.handleUnparseable(f.parseStart, numBytesConsumed)
+			f.handleUnparseable(f.state.parseStart, numBytesConsumed)
 			f.rollbackCurrentPairSeq()
 		} else if pnc != nil {
-			printer.V(6).Infof("ReassemblyComplete parsed additional network traffic with ts: %v", f.parseStart)
-			f.stream.sink.Enqueue(f.toPNT(f.parseStart, f.parseStart, pnc))
-			f.currentPairKind = pairAllocNone
-			f.handleUnparseable(f.parseStart, unused.Len())
+			printer.V(6).Infof("ReassemblyComplete parsed additional network traffic with ts: %v", f.state.parseStart)
+			f.stream.sink.Enqueue(f.toPNT(f.state.parseStart, f.state.parseEnd, pnc))
+			f.state.currentPairKind = pairAllocNone
+			f.handleUnparseable(f.state.parseStart, unused.Len())
 		} else {
 			// Forced end with no complete message — undo Accept-time allocation.
 			f.rollbackCurrentPairSeq()
 		}
-		f.currentParser = nil
-		f.parseStart = time.Time{}
-	} else if f.unparsedByteCnt > 0 {
+	} else if f.state.unparsedByteCnt > 0 {
 		// The flow terminated before a parser has been selected, flush any bytes
 		// that were buffered waiting for more data to determine parse.
-		// We estimate the time with current time instead of tracking a separate
-		// context since unusedAcceptBuf is unlikely to be used and is almost
-		// certainly very small in size.
-		f.stream.sink.Enqueue(f.toPNT(f.stream.clock.Now(), f.stream.clock.Now(), akinet.DroppedBytes(f.unparsedByteCnt)))
+		f.handleUnparseable(f.state.parseStart, f.state.unparsedByteCnt)
 	}
+
+	// Mostly likely not needed as the flow is done
+	f.state.reset()
 }
 
 func (f *tcpFlow) toPNT(firstPacketTime time.Time, lastPacketTime time.Time,
@@ -317,6 +298,7 @@ func (f *tcpFlow) toPNT(firstPacketTime time.Time, lastPacketTime time.Time,
 			lastPacketTime = now
 		}
 	}
+
 	if lastPacketTime.Before(firstPacketTime) {
 		printer.V(6).Infof("ParsedNetworkTraffic with last packet before first packet. type: %v first: %v last: %v", pncType, firstPacketTime, lastPacketTime)
 		f.stream.stats.IncrLastPacketBeforeFirstPacket()
@@ -361,10 +343,9 @@ type tcpStream struct {
 	// flows is populated upon seeing the first packet.
 	flows []*tcpFlow
 
-	factorySelector        akinet.TCPParserFactorySelector
-	sink                   ParsedNetworkTrafficSink
-	stats                  *capturestats.Stats
-	telemetryCountReporter func(string, uint64)
+	factorySelector akinet.TCPParserFactorySelector
+	sink            ParsedNetworkTrafficSink
+	stats           *capturestats.Stats
 
 	// Shared by both flows of this connection when synthetic TCP pairing is
 	// enabled; nil otherwise. See pairing.go.
@@ -375,22 +356,21 @@ type tcpStream struct {
 	interfaceName string
 }
 
-func newTCPStream(clock clockWrapper, netFlow gopacket.Flow, sink ParsedNetworkTrafficSink, fs akinet.TCPParserFactorySelector, stats *capturestats.Stats, useSyntheticPairing bool, directionHint *DirectionHint, telemetryCountReporter func(string, uint64), iface string) *tcpStream {
+func newTCPStream(clock clockWrapper, netFlow gopacket.Flow, sink ParsedNetworkTrafficSink, fs akinet.TCPParserFactorySelector, stats *capturestats.Stats, useSyntheticPairing bool, directionHint *DirectionHint, iface string) *tcpStream {
 	var pairSeq *pairSequencer
 	if useSyntheticPairing {
 		pairSeq = newPairSequencer()
 	}
 	return &tcpStream{
-		clock:                  clock,
-		bidiID:                 akinet.TCPBidiID(uuid.New()),
-		netFlow:                netFlow,
-		factorySelector:        fs,
-		sink:                   sink,
-		stats:                  stats,
-		pairSeq:                pairSeq,
-		directionHint:          directionHint,
-		telemetryCountReporter: telemetryCountReporter,
-		interfaceName:          iface,
+		clock:           clock,
+		bidiID:          akinet.TCPBidiID(uuid.New()),
+		netFlow:         netFlow,
+		factorySelector: fs,
+		sink:            sink,
+		stats:           stats,
+		pairSeq:         pairSeq,
+		directionHint:   directionHint,
+		interfaceName:   iface,
 	}
 }
 
@@ -569,4 +549,14 @@ func startsConnection(tcp *layers.TCP) bool {
 	}
 	pureACK := len(tcp.LayerPayload()) == 0 && tcp.ACK && !(tcp.FIN || tcp.SYN)
 	return !pureACK
+}
+
+func timestampFromOffset(sg reassembly.ScatterGather, offset int64) time.Time {
+	ac := sg.AssemblerContext(int(offset))
+	if ac == nil {
+		// Should not be possible, logic bug
+		printer.Errorf("assembler context not found for offset %v\n", offset)
+		return time.Time{}
+	}
+	return ac.GetCaptureInfo().Timestamp
 }
