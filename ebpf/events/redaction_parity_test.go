@@ -29,8 +29,11 @@ import (
 // witness: path template without the query, query values zeroed (default) or
 // redacted by key (repro mode, error response). Before INS-499 the HTTP/2
 // query stayed in the path template and was uploaded in the clear.
+//
+// The query also carries a composite key, user[password], which is redacted by
+// its last part over both protocols.
 func TestH2RedactionMatchesHTTP1(t *testing.T) {
-	const target = "/v1/items?token=s3cr3t&user=bob"
+	const target = "/v1/items?token=s3cr3t&user=bob&user%5Bpassword%5D=hunter2"
 
 	h1 := []byte("GET " + target + " HTTP/1.1\r\nHost: api.example.com\r\n\r\n")
 	h1Resp := []byte("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
@@ -47,13 +50,14 @@ func TestH2RedactionMatchesHTTP1(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name      string
-		repro     bool
-		wantToken string
-		wantUser  string
+		name         string
+		repro        bool
+		wantToken    string
+		wantUser     string
+		wantPassword string
 	}{
-		{"default", false, "", ""},
-		{"repro", true, data_masks.RedactionString, "bob"},
+		{"default", false, "", "", ""},
+		{"repro", true, data_masks.RedactionString, "bob", data_masks.RedactionString},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w1 := witnessFor(t, tc.repro, h1, h1Resp)
@@ -63,8 +67,11 @@ func TestH2RedactionMatchesHTTP1(t *testing.T) {
 				meta := spec_util.HTTPMetaFromMethod(w.GetMethod())
 				require.NotNil(t, meta, name)
 				assert.Equal(t, "/v1/items", meta.GetPathTemplate(), name)
-				assert.Equal(t, map[string]string{"token": tc.wantToken, "user": tc.wantUser},
-					queryValues(w), name)
+				assert.Equal(t, map[string]string{
+					"token":          tc.wantToken,
+					"user":           tc.wantUser,
+					"user[password]": tc.wantPassword,
+				}, queryValues(w), name)
 			}
 
 			m1, m2 := spec_util.HTTPMetaFromMethod(w1.GetMethod()), spec_util.HTTPMetaFromMethod(w2.GetMethod())

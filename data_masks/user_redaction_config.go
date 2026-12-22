@@ -30,10 +30,13 @@ func newUserRedactionConfig(
 }
 
 // Determines whether fields with the given name should be redacted according to
-// this configuration. Names match as normalizeFieldName says; the regular
-// expressions see the name as captured.
-func (c *userRedactionConfig) redactFieldsNamed(fieldName string) bool {
-	if c.fieldNames.Contains(normalizeFieldName(fieldName)) {
+// this configuration. forms is newFieldNameForms(fieldName). The names match
+// the whole name, as normalizeFieldName says, and not the last part of a
+// composite name: the user's names can be as general as "id", which would then
+// redact "user[id]" and "order.id" too. The regular expressions see the name as
+// captured.
+func (c *userRedactionConfig) redactFieldsNamed(fieldName string, forms fieldNameForms) bool {
+	if forms.whole != "" && c.fieldNames.Contains(forms.whole) {
 		return true
 	}
 
