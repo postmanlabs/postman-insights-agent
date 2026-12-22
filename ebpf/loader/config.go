@@ -1,8 +1,9 @@
 package loader
 
 // Config holds load-time configuration for the BPF programs: the
-// enforce_pid_allowlist constant in libssl.bpf.c, and the writable globals in
-// common.h (max_capture_bytes, set on every object).
+// enforce_pid_allowlist constant in libssl.bpf.c, max_capture_bytes in
+// common.h (set on every object), and whether the Java programs are loaded.
+// rate_cap_per_sec, also in common.h, is set at run time (SetRateCapPerSec).
 type Config struct {
 	// EnforcePIDAllowlist, when true, restricts uprobes to PIDs explicitly
 	// added to the target_pids map, which nothing fills today. When false,

@@ -68,8 +68,9 @@ type LoadArgs struct {
 
 	// EnforcePIDAllowlist gates whether the BPF probe ignores PIDs not in the
 	// target_pids map. Nothing fills that map, so true captures nothing; every
-	// caller leaves it false. Which processes are captured is decided by
-	// attaching the uprobes per PID, not by this map.
+	// caller leaves it false. For libssl, which processes are captured is
+	// decided by attaching the uprobes per PID, not by this map; Java frames
+	// are filtered by network namespace (java_netns).
 	EnforcePIDAllowlist bool
 
 	// EnableJava also loads the Java TLS programs. Java capture is confined

@@ -51,10 +51,13 @@ It is opt-in and Linux-only.
 - `--enable-https-capture` on `kube run` (DaemonSet) or `apidump` turns it on.
 - It captures OpenSSL (`libssl`, shared or linked into Node.js) and Java: as a DaemonSet the agent loads a Java agent into running JVMs; elsewhere the JVMs need `-javaagent`.
   `--https-libraries=openssl` turns Java capture off.
-- Requirements: Linux 5.10 or newer (tested on 5.10, 5.15, 6.1 and 6.12; older distribution kernels with eBPF backports, such as RHEL 8, may work but are not tested), `CAP_BPF` and `CAP_PERFMON` (`CAP_SYS_ADMIN` also allows loading and attaching the programs), `hostPID`, read-only access to the host's `/proc` (for Java the agent still writes through it into each JVM's container: the control file, a copy of the Java agent jar and the attach trigger, under `/tmp`), and, for Java, read-only access to `/sys/kernel/debug`.
-- As a DaemonSet, the agent also needs `CAP_SYS_ADMIN` and `CAP_SYS_PTRACE`, as it does for plain HTTP: they let it open and enter each pod's network namespace, which containerd gives as `/proc/<pid>/ns/net`, and without either it captures nothing.
+- Requirements: Linux 5.10 or newer (tested on 5.10, 5.15, 6.1 and 6.12; older distribution kernels with eBPF backports, such as RHEL 8, may work but are not tested), `CAP_BPF` and `CAP_PERFMON` (`CAP_SYS_ADMIN` also allows loading and attaching the programs), `hostPID`, read-only access to the host's `/proc`, and, for Java, read-only access to `/sys/kernel/debug`.
+  The read-only `/proc` does not stop writes into containers: for Java the agent writes each JVM's control file under `/tmp` through `/proc/<pid>/root`, and as a DaemonSet also a copy of the Java agent jar; the attach helper, running as the JVM's user, creates its attach trigger in `/tmp` too.
+- As a DaemonSet, the agent also needs `CAP_SYS_ADMIN` and `CAP_SYS_PTRACE`, as it does for plain HTTP: they let it open and enter each pod's network namespace, which containerd gives as `/proc/<pid>/ns/net`, and without one of them it captures nothing.
   Loading the Java agent into running JVMs also needs `CAP_SETUID` and `CAP_SETGID`, to run the `postman-insights-jvm-attach` helper as each JVM's user; without them, JVMs started with `-javaagent` are still captured.
-- The sidecar (`kube inject`, in preview) needs `CAP_SYS_PTRACE` for Java, and today, for OpenSSL, `CAP_SYS_ADMIN`, which it does not add itself: without it the libssl uprobes do not attach.
+- The sidecar (`kube inject`, in preview) needs `CAP_SYS_PTRACE` for Java, and for OpenSSL when the app runs as another user than the agent, which runs as root: without it the agent cannot read the app's `/proc/<pid>/maps`, so it finds no TLS library and captures nothing, without logging why.
+  `kube inject` adds `CAP_SYS_PTRACE` only with `java`.
+  Today OpenSSL capture in a sidecar also needs `CAP_SYS_ADMIN`, which `kube inject` does not add: without it the libssl uprobes do not attach.
 
 How it works, its limits and why each permission is needed: [`docs/https-capture-design.md`](docs/https-capture-design.md).
 

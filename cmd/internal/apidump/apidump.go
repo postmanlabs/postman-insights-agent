@@ -541,8 +541,10 @@ func init() {
 		&enableHTTPSCapture,
 		"enable-https-capture",
 		false,
-		"Enable HTTPS traffic capture via eBPF uprobes on userspace TLS libraries. "+
-			"Requires a Linux kernel >= 5.10, CAP_BPF + CAP_PERFMON, and a binary built with the insights_bpf build tag.",
+		"Enable HTTPS traffic capture via eBPF: uprobes on OpenSSL, and Java in JVMs started with -javaagent. "+
+			"Requires a Linux kernel >= 5.10, CAP_BPF + CAP_PERFMON, a binary built with the insights_bpf build tag, "+
+			"and the processes to capture visible (in a pod: hostPID and the host's /proc); CAP_SYS_PTRACE for processes of another user; "+
+			"for Java, /sys/kernel/debug.",
 	)
 	Cmd.Flags().StringSliceVar(
 		&httpsLibraries,
@@ -555,7 +557,7 @@ func init() {
 		&httpsBodySizeCap,
 		"https-body-size-cap",
 		16384,
-		"Maximum plaintext bytes captured per SSL_read/SSL_write event. Larger bodies are truncated.",
+		"Maximum plaintext bytes captured per TLS read or write, at most 16384. Larger reads and writes are truncated.",
 	)
 	Cmd.Flags().Uint16Var(
 		&httpsCBPFExcludePort,

@@ -135,19 +135,22 @@ A recovered panic also drops the flow and is counted in `h2_dropped_flows` / `eb
 |---|---|
 | Linux 5.10 or newer (tested on 5.10, 5.15, 6.1 and 6.12; older distribution kernels with eBPF backports, such as RHEL 8, may work but are not tested) | CO-RE programs, BPF ring buffer (5.8); the rate buckets avoid fetching atomics, which need 5.12 on x86_64 and about 5.18 on arm64; on an older kernel the agent logs that HTTPS capture needs 5.10 and keeps capturing HTTP |
 | `BPF` and `PERFMON` | load programs, attach uprobes and tracepoints; `SYS_ADMIN` also allows this, so a DaemonSet, which has it, captures HTTPS without them |
-| `SYS_ADMIN` (DaemonSet) | enter each pod's network namespace, to open pcap on its interfaces and read its listening ports, as for plain HTTP |
-| `hostPID` and the host's `/proc` at `/host/proc` | see the node's processes, with the PIDs the kernel reports; for Java, write into each JVM's container through `/proc/<pid>/root` (the control file, a copy of the jar and the attach trigger, under `/tmp`), which the mount being read-only does not prevent |
+| `SYS_ADMIN` (DaemonSet) | enter each pod's network namespace, to open pcap on its interfaces and list its IP addresses, as for plain HTTP; on containerd the listening ports are read from `/proc/<pid>/net/tcp` without entering it |
+| `hostPID` and the host's `/proc` at `/host/proc` | see the node's processes; for Java, write into each JVM's container under `/tmp`, through `/proc/<pid>/root`, which the mount being read-only does not prevent: the control file, and on a DaemonSet a copy of the jar; the attach helper, running as the JVM's user, creates its attach trigger in `/tmp` too |
 | `/sys/kernel/debug` (read-only; Java) | the Java programs' tracepoint ids; the agent pins no BPF objects, so it needs no `/sys/fs/bpf` |
 | the CRI socket (DaemonSet) | map containers to their network namespaces |
-| `SYS_PTRACE` (DaemonSet; Java in a sidecar) | open other processes' `/proc/<pid>/ns/net`, write the control file of a JVM running as another user, read JVMs' `/proc/<pid>/maps` |
+| `/var/run/netns` at `/host/var/run/netns` (read-only; DaemonSet) | open a pod's network namespace when the runtime gives it as a named namespace there instead of `/proc/<pid>/ns/net` |
+| `SYS_PTRACE` (DaemonSet; in a sidecar, Java, and OpenSSL when the app runs as another user) | open other processes' `/proc/<pid>/ns/net`; find the TLS libraries of processes of another user (their `/proc/<pid>/maps`, `exe` and `root`); write the control file of a JVM running as another user; read JVMs' `/proc/<pid>/maps` |
 | `SETUID` and `SETGID` (Java, DaemonSet) | run the attach helper as each JVM's user and group |
 
 Without `SYS_ADMIN` or `SYS_PTRACE`, a DaemonSet on containerd, which gives each pod's network namespace as `/proc/<pid>/ns/net`, captures nothing, plain HTTP included; without `SETUID` and `SETGID`, it does not load the Java agent into running JVMs, and still captures JVMs started with `-javaagent`.
+Kubernetes makes a `readOnly` hostPath mount read-only only at its top: mounts below it keep their own mode, so on nodes that mount `binfmt_misc` under `/proc`, it stays writable at `/host/proc/sys/fs/binfmt_misc`; `recursiveReadOnly: Enabled` on the mount, where the cluster supports it, makes them read-only too.
 `kube inject`, `kube helm-fragment` and `kube tf-fragment` with `--enable-https-capture` generate the sidecar container with its read-only mounts and `BPF`, `PERFMON` and, with `java`, `SYS_PTRACE` (`SidecarOpts` in `cmd/internal/kube/util.go`).
 `kube inject` also sets `hostPID: true` and adds the hostPath volumes the mounts name (`sys-kernel-debug`, `host-proc`; `httpsCaptureHostPaths` in the same file) to the pod.
 The Helm and Terraform fragments carry only the container, so they print what to add to the pod spec.
 The sidecar, in all three, runs under the runtime's default seccomp profile, which allows `bpf` and `perf_event_open` with `BPF` and `PERFMON` from containerd 1.6.9.
 The generated sidecar has no `SYS_ADMIN`, and today its libssl uprobes do not attach without it (`perf_event_open` for the uprobe is denied), so OpenSSL capture in a sidecar needs `SYS_ADMIN` added to the container.
+Without `java` the generated sidecar has no `SYS_PTRACE` either, and it then finds no TLS library in an app that runs as another user than the agent (root): it cannot read the app's `/proc/<pid>/maps`, and logs nothing about it.
 The programs only observe: they never change syscalls or packets, and the kernel verifier checks them before they load.
 
 ## 7. Privacy

@@ -31,9 +31,11 @@ type linuxOps struct {
 	helperPath string
 }
 
-// platformOps fails when the agent cannot run the helper as a JVM's user,
-// which needs CAP_SETUID and CAP_SETGID: without them every attach would fail
-// and be retried, so the caller turns attach off once instead.
+// platformOps fails when the agent cannot run the helper as a JVM's user.
+// That needs CAP_SETGID for every JVM (the helper's supplementary groups are
+// always set) and CAP_SETUID for a JVM of another user. The agent is given
+// both, so it asks for both: without them attaches would fail and be retried,
+// so the caller turns attach off once instead.
 func platformOps(helperPath string) (attachOps, error) {
 	if missing := missingSetIDCaps(); len(missing) > 0 {
 		return nil, fmt.Errorf("the agent lacks %s, needed to run the attach helper as each JVM's user",

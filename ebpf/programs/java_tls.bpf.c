@@ -17,7 +17,7 @@
 // is the offset: one compare, then out for every normal write.
 //
 // Only frames from processes in allowed network namespaces (java_netns: the
-// monitored pods, or a sidecar's own) are accepted. The kernel stamps pid, tid and netns itself,
+// monitored pods, or the agent's own in a sidecar or standalone apidump) are accepted. The kernel stamps pid, tid and netns itself,
 // so an agent cannot attribute traffic to another pod.
 
 //go:build ignore

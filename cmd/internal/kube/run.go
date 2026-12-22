@@ -118,7 +118,7 @@ func init() {
 		&enableHTTPSCapture,
 		"enable-https-capture",
 		false,
-		"Capture HTTPS traffic using eBPF: uprobes on libssl, and a Java agent in JVMs (requires hostPID:true, CAP_BPF + CAP_PERFMON; Java attach also CAP_SETUID + CAP_SETGID).",
+		"Capture HTTPS traffic using eBPF: uprobes on libssl, and a Java agent in JVMs (requires hostPID:true, CAP_BPF + CAP_PERFMON on top of the CAP_SYS_ADMIN and CAP_SYS_PTRACE every DaemonSet needs, and read-only /host/proc and /sys/kernel/debug mounts; Java attach also CAP_SETUID + CAP_SETGID).",
 	)
 	runCmd.PersistentFlags().Uint32Var(
 		&httpsRateCapPerSec,
@@ -130,7 +130,7 @@ func init() {
 		&httpsBodySizeCap,
 		"https-body-size-cap",
 		0,
-		"Maximum plaintext bytes captured per TLS read or write (0 = default 4096).",
+		"Maximum plaintext bytes captured per TLS read or write, at most 16384 (0 = default 4096).",
 	)
 	runCmd.PersistentFlags().BoolVar(
 		&httpsNoThermostat,

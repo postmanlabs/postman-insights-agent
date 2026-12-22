@@ -128,7 +128,10 @@ func (opts SidecarOpts) httpsArgs() []string {
 // capabilities returns the Linux capabilities the sidecar adds. Java capture
 // also needs SYS_PTRACE: the agent writes each JVM's control file through
 // /proc/<pid>/root, which the kernel opens for a process of another user only
-// with it, and JVMs often run as a non-root user.
+// with it, and JVMs often run as a non-root user. OpenSSL capture needs it
+// too when the app runs as another user than the agent (root), to read the
+// app's /proc/<pid>/maps and open its libraries through /proc/<pid>/root, but
+// it is added only with java.
 func (opts SidecarOpts) capabilities() []string {
 	caps := []string{"NET_RAW"}
 	if !opts.EnableHTTPSCapture {
