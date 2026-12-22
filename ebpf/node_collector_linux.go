@@ -27,7 +27,6 @@ package ebpf
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -115,6 +114,10 @@ type NodeCollectorConfig struct {
 	// from the network namespaces of subscribed pods.
 	EnableJava bool
 
+	// HostNetns is the node's network-namespace inode, or 0 when unknown,
+	// supplied by the caller instead of read here.
+	HostNetns uint64
+
 	// DisableOpenSSL attaches no libssl uprobes, so only Java is captured.
 	DisableOpenSSL bool
 }
@@ -141,10 +144,10 @@ func NewNodeCollector(cfg NodeCollectorConfig) (*NodeCollector, error) {
 
 	// Without the node's own netns, a hostNetwork pod's netns cannot be told
 	// from a pod's own, so Java would capture, and control the JVMs of, every
-	// host-network workload as that pod's. Reading the node's PID 1 needs
-	// SYS_PTRACE.
+	// host-network workload as that pod's. The caller reads it (needs
+	// SYS_PTRACE) and supplies it as cfg.HostNetns.
 	askedFor := Libraries{OpenSSL: !cfg.DisableOpenSSL, Java: cfg.EnableJava}
-	hostNetns := hostNetnsInode()
+	hostNetns := cfg.HostNetns
 	if cfg.EnableJava && hostNetns == 0 {
 		printer.Stderr.Warningf("ebpf: Java HTTPS capture is off: the node's network namespace " +
 			"(/host/proc/1/ns/net, or /proc/1/ns/net without a host proc mount) cannot be read, " +
@@ -205,19 +208,6 @@ func NewNodeCollector(cfg NodeCollectorConfig) (*NodeCollector, error) {
 		}
 	}
 	return nc, nil
-}
-
-// hostNetnsInode returns the network-namespace inode of the node's PID 1 by
-// stat-ing /host/proc/1/ns/net when the DaemonSet bind-mounts the root /proc
-// there, or /proc/1/ns/net outside a DaemonSet. It returns 0 when the inode
-// cannot be read. A variable for tests.
-var hostNetnsInode = func() uint64 {
-	// The DaemonSet bind-mounts the node's /proc at /host/proc; without it, /proc/1 is the agent's own view.
-	procRoot := "/proc"
-	if _, err := os.Stat("/host/proc/self"); err == nil {
-		procRoot = "/host/proc"
-	}
-	return netnsInodeAt(filepath.Join(procRoot, "1", "ns", "net"))
 }
 
 // netnsInodeAt returns the inode of the network namespace at path (a

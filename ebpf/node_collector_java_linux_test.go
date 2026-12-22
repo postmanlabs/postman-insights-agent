@@ -42,7 +42,7 @@ func javaTestCollector(t *testing.T) (*NodeCollector, context.Context) {
 }
 
 // testCollector starts a NodeCollector as the DaemonSet does, with Java
-// capture on or off. hostNetns is replaced as for javaTestCollector.
+// capture on or off. hostNetns is set as for javaTestCollector.
 func testCollector(t *testing.T, java bool) (*NodeCollector, context.Context) {
 	t.Helper()
 	return testCollectorWith(t, NodeCollectorConfig{EnableJava: java})
@@ -58,13 +58,13 @@ func testCollectorWith(t *testing.T, cfg NodeCollectorConfig) (*NodeCollector, c
 		MaxCaptureBytes:   16384,
 		DisableThermostat: true,
 		EnableJava:        cfg.EnableJava,
+		HostNetns:         fakeHostNetns,
 		DisableOpenSSL:    cfg.DisableOpenSSL,
 	})
 	if err != nil {
 		t.Fatalf("NewNodeCollector: %v", err)
 	}
 	t.Cleanup(func() { _ = nc.Close() })
-	nc.hostNetns = fakeHostNetns
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -375,10 +375,6 @@ func TestNodeCollectorJavaOffWithoutHostNetns(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root (CAP_BPF + CAP_PERFMON)")
 	}
-	saved := hostNetnsInode
-	hostNetnsInode = func() uint64 { return 0 }
-	defer func() { hostNetnsInode = saved }()
-
 	nc, err := NewNodeCollector(NodeCollectorConfig{MaxCaptureBytes: 16384, DisableThermostat: true, EnableJava: true})
 	if err != nil {
 		t.Fatalf("NewNodeCollector: %v", err)

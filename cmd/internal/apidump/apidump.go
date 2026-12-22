@@ -323,9 +323,7 @@ func apidumpRunInternal(_ *cobra.Command, _ []string) error {
 		DockerExtensionMode:     dockerExtensionMode,
 		HealthCheckPort:         healthCheckPort,
 		DropNginxTraffic:        viper.GetBool("drop-nginx-traffic"),
-		// The netns fields stay zero/false deliberately: this path uses only the
-		// downward-API IP comparison. The proc-based fallback needs access that
-		// standalone pcap does not otherwise require and adds no useful coverage.
+		// Only the downward-API IPs are set; the netns fields are left zero/false.
 		OnHostNetwork: ebpf.PodHostNetwork(ebpf.HostNetworkInput{
 			PodIP:  os.Getenv("POSTMAN_K8S_POD_IP"),
 			HostIP: os.Getenv("POSTMAN_K8S_HOST_IP"),

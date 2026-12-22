@@ -384,6 +384,7 @@ func StartDaemonset(args DaemonsetArgs) error {
 			RateCapPerSec:     args.HTTPSRateCapPerSec,
 			DisableThermostat: args.HTTPSNoThermostat,
 			EnableJava:        args.HTTPSLibraries.Java,
+			HostNetns:         inode,
 			DisableOpenSSL:    !args.HTTPSLibraries.OpenSSL,
 		})
 		if errors.Is(err, ebpf.ErrKernelTooOld) {
