@@ -27,8 +27,9 @@ import (
 
 // The same request captured over HTTP/1 and over HTTP/2 must upload the same
 // witness: path template without the query, query values zeroed (default) or
-// redacted by key (repro mode, error response). Before INS-499 the HTTP/2
-// query stayed in the path template and was uploaded in the clear.
+// redacted by key (repro mode, error response). Before the HTTP/2 :path was
+// split into path and query, the query stayed in the path template and was
+// uploaded in the clear.
 //
 // The query also carries a composite key, user[password], which is redacted by
 // its last part over both protocols.
@@ -147,7 +148,8 @@ func queryValues(w *pb.Witness) map[string]string {
 }
 
 // Path filters match the path without the query, over HTTP/2 as over HTTP/1:
-// before INS-499, `^/health$` missed `/health?probe=1` over HTTP/2.
+// before the HTTP/2 :path was split into path and query, `^/health$` missed
+// `/health?probe=1` over HTTP/2.
 func TestH2PathFiltersIgnoreQuery(t *testing.T) {
 	health := regexp.MustCompile(`^/health$`)
 	for _, tc := range []struct {
