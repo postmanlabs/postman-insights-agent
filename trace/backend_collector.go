@@ -19,7 +19,6 @@ import (
 	kgxapi "github.com/akitasoftware/akita-libs/api_schema"
 	"github.com/akitasoftware/akita-libs/batcher"
 	"github.com/akitasoftware/akita-libs/spec_util"
-	"github.com/akitasoftware/akita-libs/spec_util/ir_hash"
 	"github.com/akitasoftware/akita-libs/tags"
 	"github.com/akitasoftware/go-utils/optionals"
 	"github.com/akitasoftware/go-utils/sets"
@@ -168,10 +167,6 @@ type witnessWithInfo struct {
 }
 
 func (r *witnessWithInfo) toReport() (*kgxapi.WitnessReport, error) {
-	// Hash algorithm defined in
-	// https://docs.google.com/document/d/1ZANeoLTnsO10DcuzsAt6PBCt2MWLYW8oeu_A6d9bTJk/edit#heading=h.tbvm9waph6eu
-	hash := ir_hash.HashWitnessToString(r.witness)
-
 	b, err := proto.Marshal(r.witness)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to marshal witness proto")
@@ -194,7 +189,6 @@ func (r *witnessWithInfo) toReport() (*kgxapi.WitnessReport, error) {
 
 		WitnessProto:      base64.URLEncoding.EncodeToString(b),
 		ClientWitnessTime: r.observationTime,
-		Hash:              hash,
 		ID:                r.id,
 		EventTimestamps:   r.timings.toWire(),
 	}, nil

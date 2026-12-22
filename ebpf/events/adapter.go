@@ -136,10 +136,10 @@ type Stats struct {
 	MessagesEmitted uint64
 	FlowsDropped    uint64
 	H2HPACKDesyncs  uint64
+	ConnsReused     uint64
 	H2FlowsDropped  uint64
 	H2DecoderPanics uint64
 	H2BadPaths      uint64
-	ConnsReused     uint64
 	// EventsFed and BytesFed count the OpenSSL data events fed to the adapter
 	// and their captured bytes, JavaEventsFed the Java data events.
 	EventsFed     uint64
@@ -760,10 +760,10 @@ func (a *Adapter) Stats() Stats {
 		MessagesEmitted: a.MessagesEmitted,
 		FlowsDropped:    a.FlowsDropped,
 		H2HPACKDesyncs:  a.H2HPACKDesyncs,
+		ConnsReused:     a.ConnsReused,
 		H2FlowsDropped:  a.H2FlowsDropped,
 		H2DecoderPanics: a.H2DecoderPanics,
 		H2BadPaths:      a.H2BadPaths,
-		ConnsReused:     a.ConnsReused,
 		EventsFed:       a.eventsFed,
 		BytesFed:        a.bytesFed,
 		JavaEventsFed:   a.javaEventsFed,
