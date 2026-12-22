@@ -1,6 +1,9 @@
 package daemonset
 
 import (
+	"fmt"
+	stdmaps "maps"
+	"slices"
 	"testing"
 
 	"github.com/akitasoftware/akita-libs/akid"
@@ -184,6 +187,182 @@ func TestSelectMainContainer_PrefersWorkspaceContainerOverSidecar(t *testing.T) 
 	assert.Equal(t, 2, result.ValidAttrCount)
 }
 
+// With no IDs on any container, as in discovery mode, every container scores
+// the same; the main container must still be the same one every time.
+func TestSelectMainContainer_TieGoesToLowestID(t *testing.T) {
+	containerConfigMap := map[string]containerConfig{
+		"c3": {}, "a1": {}, "b2": {}, "d4": {},
+	}
+	for i := 0; i < 1000; i++ {
+		uuid, _, _ := selectMainContainer(containerConfigMap)
+		require.Equal(t, "a1", uuid, "run %d", i)
+	}
+}
+
+func TestPodDisablesReproMode(t *testing.T) {
+	tests := []struct {
+		name   string
+		values []string // one value of POSTMAN_INSIGHTS_DISABLE_REPRO_MODE per container
+		want   bool
+	}{
+		{name: "no container sets it", values: []string{"", ""}, want: false},
+		{name: "one container sets true", values: []string{"", "true"}, want: true},
+		{name: "true in one container, false in another", values: []string{"false", "true"}, want: true},
+		{name: "false in every container", values: []string{"false", "0"}, want: false},
+		{name: "other spellings of true", values: []string{"", "1"}, want: true},
+		{name: "unparsable value only", values: []string{"", "yes"}, want: false},
+		{name: "unparsable value does not undo true", values: []string{"yes", "TRUE"}, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			containerConfigMap := map[string]containerConfig{}
+			for i, v := range tc.values {
+				containerConfigMap[fmt.Sprintf("container-%d", i)] = containerConfig{disableReproMode: v}
+			}
+			assert.Equal(t, tc.want, podDisablesReproMode("my-pod", containerConfigMap))
+		})
+	}
+}
+
+// A sidecar such as istio-proxy sets no POSTMAN_INSIGHTS_* variables. Whichever
+// container is chosen as the main one, the opt-out set on any container must
+// turn repro mode off for the pod. Each case runs 1,000 times, because map
+// iteration order changes from run to run.
+func TestConfigurePod_ReproOptOutOnAnyContainer(t *testing.T) {
+	const (
+		validUUID      = "12345678-1234-1234-1234-123456789abc"
+		validSystemEnv = "abcdefab-abcd-abcd-abcd-abcdefabcdef"
+	)
+	workspaceIDs := requiredContainerConfig{workspaceID: validUUID, systemEnv: validSystemEnv, apiKey: "pod-api-key"}
+
+	tests := []struct {
+		name          string
+		discoveryMode bool
+		// Container IDs sort in the order listed, so "a-istio-proxy" is the
+		// main container when no container has IDs.
+		containers map[string]containerConfig
+		wantRepro  bool
+		wantMain   string
+	}{
+		{
+			name:          "discovery: opt-out on the app, sidecar sorts first",
+			discoveryMode: true,
+			containers: map[string]containerConfig{
+				"a-istio-proxy": {},
+				"b-app":         {disableReproMode: "true"},
+			},
+			wantRepro: false,
+			wantMain:  "a-istio-proxy",
+		},
+		{
+			name:          "discovery: opt-out on the app, sidecar sorts last",
+			discoveryMode: true,
+			containers: map[string]containerConfig{
+				"a-app":         {disableReproMode: "true"},
+				"b-istio-proxy": {},
+			},
+			wantRepro: false,
+			wantMain:  "a-app",
+		},
+		{
+			name:          "discovery: opt-out on the sidecar only",
+			discoveryMode: true,
+			containers: map[string]containerConfig{
+				"a-app":         {},
+				"b-istio-proxy": {disableReproMode: "true"},
+			},
+			wantRepro: false,
+			wantMain:  "a-app",
+		},
+		{
+			name:          "discovery: no opt-out",
+			discoveryMode: true,
+			containers: map[string]containerConfig{
+				"a-istio-proxy": {},
+				"b-app":         {},
+			},
+			wantRepro: true,
+			wantMain:  "a-istio-proxy",
+		},
+		{
+			name:          "discovery: unparsable opt-out is ignored",
+			discoveryMode: true,
+			containers: map[string]containerConfig{
+				"a-istio-proxy": {},
+				"b-app":         {disableReproMode: "yes"},
+			},
+			wantRepro: true,
+			wantMain:  "a-istio-proxy",
+		},
+		{
+			name:          "discovery: app with IDs, opt-out on the sidecar",
+			discoveryMode: true,
+			containers: map[string]containerConfig{
+				"a-istio-proxy": {disableReproMode: "true"},
+				"b-app":         {requiredContainerConfig: workspaceIDs},
+			},
+			wantRepro: false,
+			wantMain:  "b-app",
+		},
+		{
+			name: "workspace: opt-out on the sidecar",
+			containers: map[string]containerConfig{
+				"a-istio-proxy": {disableReproMode: "true"},
+				"b-app":         {requiredContainerConfig: workspaceIDs},
+			},
+			wantRepro: false,
+			wantMain:  "b-app",
+		},
+		{
+			name: "workspace: no opt-out",
+			containers: map[string]containerConfig{
+				"a-istio-proxy": {},
+				"b-app":         {requiredContainerConfig: workspaceIDs},
+			},
+			wantRepro: true,
+			wantMain:  "b-app",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			containerUUIDs := slices.Sorted(stdmaps.Keys(tc.containers))
+			for i := 0; i < 1000; i++ {
+				d := &Daemonset{
+					DiscoveryMode:            tc.discoveryMode,
+					InsightsAPIKey:           "ds-api-key",
+					InsightsReproModeEnabled: true,
+					ClusterName:              "test-cluster",
+				}
+				pod := testPod("my-pod", "default")
+				podArgs := NewPodArgs(pod.Name)
+
+				require.NoError(t, d.configurePod(pod, podArgs, containerUUIDs, tc.containers))
+				require.Equal(t, tc.wantRepro, podArgs.ReproMode, "run %d", i)
+				require.Equal(t, tc.wantMain, podArgs.ContainerUUID, "run %d", i)
+			}
+		})
+	}
+}
+
+// The DaemonSet setting still wins: a pod can turn repro mode off, never on.
+func TestConfigurePod_ReproModeOffAtDaemonSet(t *testing.T) {
+	d := &Daemonset{
+		DiscoveryMode:            true,
+		InsightsAPIKey:           "ds-api-key",
+		InsightsReproModeEnabled: false,
+		ClusterName:              "test-cluster",
+	}
+	pod := testPod("my-pod", "default")
+	podArgs := NewPodArgs(pod.Name)
+	containers := map[string]containerConfig{
+		"a-istio-proxy": {},
+		"b-app":         {disableReproMode: "false"},
+	}
+
+	require.NoError(t, d.configurePod(pod, podArgs, []string{"a-istio-proxy", "b-app"}, containers))
+	assert.False(t, podArgs.ReproMode)
+}
+
 func TestApplyDiscoveryModeConfig_NoExplicitIDs(t *testing.T) {
 	d := &Daemonset{
 		DiscoveryMode:       true,
@@ -194,7 +373,7 @@ func TestApplyDiscoveryModeConfig_NoExplicitIDs(t *testing.T) {
 	pod := testPod("my-pod", "default")
 	podArgs := NewPodArgs(pod.Name)
 
-	err := d.applyDiscoveryModeConfig(pod, podArgs, containerConfig{})
+	err := d.applyDiscoveryModeConfig(pod, podArgs, containerConfig{}, false)
 	require.NoError(t, err)
 
 	assert.True(t, podArgs.DiscoveryMode)
@@ -218,7 +397,7 @@ func TestApplyDiscoveryModeConfig_NoExplicitIDs_WithServiceNameOverride(t *testi
 	podArgs := NewPodArgs(pod.Name)
 
 	cfg := containerConfig{serviceName: "custom/service-name"}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 	require.NoError(t, err)
 
 	assert.True(t, podArgs.DiscoveryMode)
@@ -235,7 +414,7 @@ func TestApplyDiscoveryModeConfig_NoClusterName_Error(t *testing.T) {
 	pod := testPod("my-pod", "default")
 	podArgs := NewPodArgs(pod.Name)
 
-	err := d.applyDiscoveryModeConfig(pod, podArgs, containerConfig{})
+	err := d.applyDiscoveryModeConfig(pod, podArgs, containerConfig{}, false)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cluster name")
 }
@@ -259,7 +438,7 @@ func TestApplyDiscoveryModeConfig_WithWorkspaceID(t *testing.T) {
 			apiKey:      "pod-api-key",
 		},
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 	require.NoError(t, err)
 
 	assert.False(t, podArgs.DiscoveryMode)
@@ -287,7 +466,7 @@ func TestApplyDiscoveryModeConfig_WithProjectID(t *testing.T) {
 			apiKey:    "pod-api-key",
 		},
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 	require.NoError(t, err)
 
 	assert.False(t, podArgs.DiscoveryMode)
@@ -314,7 +493,7 @@ func TestApplyDiscoveryModeConfig_ExplicitIDs_FallbackToDaemonSetAPIKey(t *testi
 			// apiKey intentionally left empty
 		},
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 	require.NoError(t, err)
 
 	assert.False(t, podArgs.DiscoveryMode)
@@ -333,7 +512,7 @@ func TestApplyDiscoveryModeConfig_InvalidWorkspaceUUID(t *testing.T) {
 			systemEnv:   "12345678-1234-1234-1234-123456789abc",
 		},
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), POSTMAN_INSIGHTS_WORKSPACE_ID)
@@ -351,7 +530,7 @@ func TestApplyDiscoveryModeConfig_MissingSystemEnv(t *testing.T) {
 			// systemEnv intentionally missing
 		},
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), POSTMAN_INSIGHTS_SYSTEM_ENV)
@@ -369,7 +548,7 @@ func TestApplyDiscoveryModeConfig_InvalidSystemEnvUUID(t *testing.T) {
 			systemEnv:   "bad-uuid",
 		},
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), POSTMAN_INSIGHTS_SYSTEM_ENV)
@@ -386,7 +565,7 @@ func TestApplyDiscoveryModeConfig_InvalidProjectID(t *testing.T) {
 			projectID: "not-a-valid-akid",
 		},
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), POSTMAN_INSIGHTS_PROJECT_ID)
@@ -406,7 +585,7 @@ func TestApplyDiscoveryModeConfig_OptionalConfigsApplied(t *testing.T) {
 	cfg := containerConfig{
 		alwaysCapturePayloads: `["/health","/ready"]`,
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 	require.NoError(t, err)
 
 	assert.True(t, podArgs.DiscoveryMode)
@@ -434,7 +613,7 @@ func TestApplyDiscoveryModeConfig_BothWorkspaceAndProjectID_Error(t *testing.T) 
 			apiKey:      "pod-api-key",
 		},
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), POSTMAN_INSIGHTS_WORKSPACE_ID)
@@ -459,7 +638,7 @@ func TestApplyDiscoveryModeConfig_EmptyAPIKey_Error(t *testing.T) {
 			// apiKey intentionally empty
 		},
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no API key configured")
@@ -480,7 +659,7 @@ func TestApplyDiscoveryModeConfig_ReproModeDisabledAtDaemonSet(t *testing.T) {
 	cfg := containerConfig{
 		alwaysCapturePayloads: `["/health"]`,
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 	require.NoError(t, err)
 
 	assert.False(t, podArgs.ReproMode)
@@ -519,12 +698,6 @@ func TestApplyOptionalPodConfig_ReproModeOffAtDaemonSet(t *testing.T) {
 			wantRateLimit: 75.0,
 			wantPaths:     []string{"/login"},
 		},
-		{
-			name:          "per-pod disableReproMode=false does not turn repro mode on",
-			cfg:           containerConfig{disableReproMode: "false"},
-			wantRateLimit: apispec.DefaultRateLimit,
-			wantPaths:     []string{},
-		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -532,7 +705,7 @@ func TestApplyOptionalPodConfig_ReproModeOffAtDaemonSet(t *testing.T) {
 			pod := testPod("my-pod", "default")
 			podArgs := NewPodArgs(pod.Name)
 
-			d.applyOptionalPodConfig(pod, podArgs, tc.cfg)
+			d.applyOptionalPodConfig(pod, podArgs, tc.cfg, false)
 
 			assert.False(t, podArgs.ReproMode)
 			assert.Equal(t, tc.wantRateLimit, podArgs.AgentRateLimit)
@@ -543,14 +716,12 @@ func TestApplyOptionalPodConfig_ReproModeOffAtDaemonSet(t *testing.T) {
 
 func TestApplyOptionalPodConfig_ReproModeOnAtDaemonSet(t *testing.T) {
 	tests := []struct {
-		name      string
-		cfg       containerConfig
-		wantRepro bool
+		name             string
+		disableReproMode bool
+		wantRepro        bool
 	}{
-		{name: "pod does not set it", wantRepro: true},
-		{name: "pod turns it off", cfg: containerConfig{disableReproMode: "true"}, wantRepro: false},
-		{name: "pod keeps it on", cfg: containerConfig{disableReproMode: "false"}, wantRepro: true},
-		{name: "invalid value keeps it on", cfg: containerConfig{disableReproMode: "maybe"}, wantRepro: true},
+		{name: "pod does not turn it off", wantRepro: true},
+		{name: "pod turns it off", disableReproMode: true, wantRepro: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -558,7 +729,7 @@ func TestApplyOptionalPodConfig_ReproModeOnAtDaemonSet(t *testing.T) {
 			pod := testPod("my-pod", "default")
 			podArgs := NewPodArgs(pod.Name)
 
-			d.applyOptionalPodConfig(pod, podArgs, tc.cfg)
+			d.applyOptionalPodConfig(pod, podArgs, containerConfig{}, tc.disableReproMode)
 
 			assert.Equal(t, tc.wantRepro, podArgs.ReproMode)
 			assert.Equal(t, apispec.DefaultRateLimit, podArgs.AgentRateLimit)
@@ -577,10 +748,7 @@ func TestApplyDiscoveryModeConfig_PerPodDisableReproMode(t *testing.T) {
 	pod := testPod("my-pod", "default")
 	podArgs := NewPodArgs(pod.Name)
 
-	cfg := containerConfig{
-		disableReproMode: "true",
-	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, containerConfig{}, true)
 	require.NoError(t, err)
 
 	assert.False(t, podArgs.ReproMode)
@@ -601,7 +769,7 @@ func TestApplyDiscoveryModeConfig_PerPodAgentRateLimitOverride(t *testing.T) {
 	cfg := containerConfig{
 		agentRateLimit: "99.5",
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 	require.NoError(t, err)
 
 	assert.Equal(t, 99.5, podArgs.AgentRateLimit)
@@ -618,7 +786,7 @@ func TestApplyDiscoveryModeConfig_AgentRateLimitFallbackToDefault(t *testing.T) 
 	pod := testPod("my-pod", "default")
 	podArgs := NewPodArgs(pod.Name)
 
-	err := d.applyDiscoveryModeConfig(pod, podArgs, containerConfig{})
+	err := d.applyDiscoveryModeConfig(pod, podArgs, containerConfig{}, false)
 	require.NoError(t, err)
 
 	assert.Equal(t, apispec.DefaultRateLimit, podArgs.AgentRateLimit)
@@ -638,7 +806,7 @@ func TestApplyDiscoveryModeConfig_AgentRateLimitInvalidString(t *testing.T) {
 	cfg := containerConfig{
 		agentRateLimit: "not-a-number",
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, false)
 	require.NoError(t, err)
 
 	// Invalid value is ignored; DaemonSet-level rate limit is used.
@@ -663,10 +831,9 @@ func TestApplyDiscoveryModeConfig_ExplicitIDs_PerPodOverrides(t *testing.T) {
 			systemEnv:   validUUID,
 			apiKey:      "pod-api-key",
 		},
-		disableReproMode: "true",
-		agentRateLimit:   "200.0",
+		agentRateLimit: "200.0",
 	}
-	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg)
+	err := d.applyDiscoveryModeConfig(pod, podArgs, cfg, true)
 	require.NoError(t, err)
 
 	assert.False(t, podArgs.DiscoveryMode)

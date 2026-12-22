@@ -3,6 +3,8 @@ package daemonset
 import (
 	"encoding/json"
 	"fmt"
+	stdmaps "maps"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -391,10 +393,9 @@ func (d *Daemonset) handlePodModifyEvent(pod coreV1.Pod) {
 	}
 }
 
-// inspectPodForEnvVars inspects a given pod to extract specific environment variables
-// required for the Postman Insights project. It retrieves the UUID of the main container
-// in the pod, fetches the environment variables of that container, and extracts the
-// necessary variables such as the project ID, API key, and environment.
+// inspectPodForEnvVars reads the POSTMAN_INSIGHTS_* environment variables of
+// every container in the pod through the CRI, and configures podArgs from them
+// with configurePod.
 func (d *Daemonset) inspectPodForEnvVars(pod coreV1.Pod, podArgs *PodArgs) error {
 	// Get the UUIDs of all containers in the pod
 	containerUUIDs, err := d.KubeClient.GetContainerUUIDs(pod)
@@ -449,6 +450,22 @@ func (d *Daemonset) inspectPodForEnvVars(pod coreV1.Pod, podArgs *PodArgs) error
 		containerConfigMap[containerUUID] = containerEnvVars
 	}
 
+	return d.configurePod(pod, podArgs, containerUUIDs, containerConfigMap)
+}
+
+// configurePod configures podArgs from the environment variables of the pod's
+// containers, keyed by container ID. The service settings come from one main
+// container (see selectMainContainer); the repro mode opt-out applies to the
+// whole pod if any container sets it, so that a sidecar chosen as the main
+// container cannot hide it.
+func (d *Daemonset) configurePod(
+	pod coreV1.Pod,
+	podArgs *PodArgs,
+	containerUUIDs []string,
+	containerConfigMap map[string]containerConfig,
+) error {
+	disableReproMode := podDisablesReproMode(pod.Name, containerConfigMap)
+
 	// In discovery mode, check whether the pod has explicit service IDs
 	// (projectID or workspaceID+systemEnv). If so, use the traditional/workspace
 	// flow for that pod instead of auto-discovery's RegisterDiscoveredService.
@@ -468,7 +485,7 @@ func (d *Daemonset) inspectPodForEnvVars(pod coreV1.Pod, podArgs *PodArgs) error
 		deployment.SetK8sTraceTags(pod, podArgs.TraceTags)
 		podArgs.ContainerUUID = mainUUID
 
-		return d.applyDiscoveryModeConfig(pod, podArgs, mainConfig)
+		return d.applyDiscoveryModeConfig(pod, podArgs, mainConfig, disableReproMode)
 	}
 
 	mainUUID, mainContainerConfig, validation := selectMainContainer(containerConfigMap)
@@ -508,7 +525,7 @@ func (d *Daemonset) inspectPodForEnvVars(pod coreV1.Pod, podArgs *PodArgs) error
 		}
 	} else {
 		// Traditional mode
-		if err = akid.ParseIDAs(req.projectID, &podArgs.InsightsProjectID); err != nil {
+		if err := akid.ParseIDAs(req.projectID, &podArgs.InsightsProjectID); err != nil {
 			return errors.Wrap(err, "failed to parse project ID")
 		}
 		podArgs.PodCreds = PodCreds{
@@ -517,16 +534,42 @@ func (d *Daemonset) inspectPodForEnvVars(pod coreV1.Pod, podArgs *PodArgs) error
 		}
 	}
 
-	d.applyOptionalPodConfig(pod, podArgs, mainContainerConfig)
+	d.applyOptionalPodConfig(pod, podArgs, mainContainerConfig, disableReproMode)
 	return nil
+}
+
+// podDisablesReproMode reports whether any container in the pod sets
+// POSTMAN_INSIGHTS_DISABLE_REPRO_MODE to true. A value that does not parse as a
+// boolean is logged and ignored, as if the container did not set it; it does
+// not undo a true value in another container.
+func podDisablesReproMode(podName string, containerConfigMap map[string]containerConfig) bool {
+	for _, containerUUID := range slices.Sorted(stdmaps.Keys(containerConfigMap)) {
+		value := containerConfigMap[containerUUID].disableReproMode
+		if value == "" {
+			continue
+		}
+		disable, err := strconv.ParseBool(value)
+		if err != nil {
+			printer.Errorf("Invalid value for %s in pod %s, container %s: %q. Error: %v. Ignoring it.\n",
+				POSTMAN_INSIGHTS_DISABLE_REPRO_MODE, podName, containerUUID, value, err)
+			continue
+		}
+		if disable {
+			printer.Infof("%s is set to true in pod %s, container %s\n",
+				POSTMAN_INSIGHTS_DISABLE_REPRO_MODE, podName, containerUUID)
+			return true
+		}
+	}
+	return false
 }
 
 // applyOptionalPodConfig sets the per-pod settings that do not decide which
 // service the pod reports to: dropping NGINX traffic, the rate limit, the
 // always-capture paths and repro mode. Each one is independent of the others;
 // in particular the rate limit and the always-capture paths apply whether
-// repro mode is on or off.
-func (d *Daemonset) applyOptionalPodConfig(pod coreV1.Pod, podArgs *PodArgs, cfg containerConfig) {
+// repro mode is on or off. cfg is the main container's configuration;
+// disableReproMode is the pod-level opt-out from podDisablesReproMode.
+func (d *Daemonset) applyOptionalPodConfig(pod coreV1.Pod, podArgs *PodArgs, cfg containerConfig, disableReproMode bool) {
 	// Check if Nginx traffic should be dropped, with a default fallback to the DaemonSet config
 	podArgs.DropNginxTraffic = parseBoolConfig(cfg.dropNginxTraffic, "dropNginxTraffic", pod.Name, viper.GetBool("drop-nginx-traffic"))
 
@@ -553,7 +596,7 @@ func (d *Daemonset) applyOptionalPodConfig(pod coreV1.Pod, podArgs *PodArgs, cfg
 		podArgs.ReproMode = false
 		return
 	}
-	podArgs.ReproMode = !parseBoolConfig(cfg.disableReproMode, "disableReproMode", pod.Name, false)
+	podArgs.ReproMode = !disableReproMode
 }
 
 // applyDiscoveryModeConfig processes the container config for a pod running under
@@ -561,8 +604,9 @@ func (d *Daemonset) applyOptionalPodConfig(pod coreV1.Pod, podArgs *PodArgs, cfg
 // workspaceID+systemEnv), it configures podArgs for the traditional/workspace
 // apidump flow. Otherwise, it sets up auto-discovery via RegisterDiscoveredService.
 // Optional per-pod configs (DropNginxTraffic, ReproMode, etc.) are applied in
-// both cases.
-func (d *Daemonset) applyDiscoveryModeConfig(pod coreV1.Pod, podArgs *PodArgs, mainConfig containerConfig) error {
+// both cases; disableReproMode is the pod-level opt-out from
+// podDisablesReproMode.
+func (d *Daemonset) applyDiscoveryModeConfig(pod coreV1.Pod, podArgs *PodArgs, mainConfig containerConfig, disableReproMode bool) error {
 	req := mainConfig.requiredContainerConfig
 	hasExplicitIDs := req.projectID != "" || req.workspaceID != ""
 
@@ -633,7 +677,7 @@ func (d *Daemonset) applyDiscoveryModeConfig(pod coreV1.Pod, podArgs *PodArgs, m
 	}
 
 	// Apply optional per-pod configs regardless of which path was taken.
-	d.applyOptionalPodConfig(pod, podArgs, mainConfig)
+	d.applyOptionalPodConfig(pod, podArgs, mainConfig, disableReproMode)
 	return nil
 }
 
@@ -673,10 +717,12 @@ func parseSliceConfig(configValue, configName, podName string) []string {
 
 // selectMainContainer picks the container in the pod with the most valid required
 // attributes (for deciding which container's config to use). Returns its UUID, config,
-// and validation result.
+// and validation result. Ties go to the lowest container ID, so the choice is
+// the same every time the pod is inspected.
 func selectMainContainer(containerConfigMap map[string]containerConfig) (uuid string, config containerConfig, result containerValidationResult) {
 	result.ValidAttrCount = -1
-	for u, cfg := range containerConfigMap {
+	for _, u := range slices.Sorted(stdmaps.Keys(containerConfigMap)) {
+		cfg := containerConfigMap[u]
 		v := validateContainerConfig(cfg.requiredContainerConfig)
 		if v.ValidAttrCount > result.ValidAttrCount {
 			uuid = u
