@@ -25,7 +25,7 @@
 // (bpf_ringbuf_reserve(sizeof(struct ssl_event))), so EVERY event — even a
 // tiny healthcheck — costs this many bytes of ring space regardless of how
 // many bytes are actually copied. When raising it, raise the `events` ringbuf
-// size in libssl.bpf.c proportionally to keep event-count headroom.
+// size in common.h proportionally to keep event-count headroom.
 //
 // Raised 4096 -> 16384: 4 KiB truncated common ~11-12 KiB JSON list responses
 // (see len_total >> len_captured in traces). 16 KiB covers those with headroom

@@ -11,8 +11,8 @@ HTTPS capture is opt-in (`--enable-https-capture`) and Linux-only; the macOS bui
 | Runtime | How | Status |
 |---|---|---|
 | Processes using a shared `libssl` (C and C++, Python, Ruby, PHP, .NET, nginx, Node.js with the system OpenSSL) | uprobes on `SSL_read`, `SSL_write`, `SSL_read_ex`, `SSL_write_ex` | Supported |
-| Node.js with BoringSSL linked into `node` (official images) | the same uprobes, on the executable's own `SSL_*` symbols | Supported; verified on a bare Node 20 and in kind (`deploy-node-service.sh --static`) |
-| Java on HotSpot, JDK 8 to 25: the JDK's `SSLEngine` and `SSLSocket`, Netty's OpenSSL engine (Tomcat, Jetty, Undertow, Netty, the JDK `HttpClient`, `HttpsURLConnection`) | a Java agent hands plaintext to the kernel (section 4) | Preview, on by default with `--enable-https-capture` |
+| Node.js with OpenSSL linked into `node` (official images) | the same uprobes, on the executable's own `SSL_*` symbols | Supported; verified on a bare Node 20 and in kind (`deploy-node-service.sh --static`) |
+| Java on HotSpot, JDK 8 to 25: the JDK's `SSLEngine` and `SSLSocket`, Netty's OpenSSL engine (Tomcat, Jetty, Undertow, Netty, the JDK `HttpClient`, `HttpsURLConnection`) | a Java agent hands plaintext to the kernel (section 4) | Supported, on by default with `--enable-https-capture` |
 | Go (`crypto/tls`), Rust (rustls), other JSSE providers' sockets (BouncyCastle, Conscrypt), OpenJ9 without `-javaagent` | - | Not supported |
 
 ## 2. Pipeline
@@ -104,7 +104,7 @@ The node's `ebpf-stats` line counts data frames without addresses (`java_conn_un
 
 | Layer | Where | Flag (default) |
 |---|---|---|
-| 1. Payload truncation | kernel | `--https-body-size-cap` (16384 bytes per read or write) |
+| 1. Payload truncation | kernel | `--https-body-size-cap` (bytes per read or write: 4096 for `kube run`, the DaemonSet; 16384 for `apidump` and the sidecar) |
 | 2. Per-PID rate cap | kernel token bucket, refilled every second | `--https-rate-cap-per-sec` (0, off) |
 | 5. CPU thermostat: halves the payload cap while the agent's own CPU is high, and raises it back when it falls | userspace (`ebpf/thermostat_linux.go`) | `--no-thermostat` (false: the thermostat runs) |
 
@@ -134,18 +134,20 @@ A recovered panic also drops the flow and is counted in `h2_dropped_flows` / `eb
 | Requirement | Why |
 |---|---|
 | Linux 5.10 or newer (tested on 5.10, 5.15, 6.1 and 6.12; older distribution kernels with eBPF backports, such as RHEL 8, may work but are not tested) | CO-RE programs, BPF ring buffer (5.8); the rate buckets avoid fetching atomics, which need 5.12 on x86_64 and about 5.18 on arm64; on an older kernel the agent logs that HTTPS capture needs 5.10 and keeps capturing HTTP |
-| `BPF` and `PERFMON` (or `SYS_ADMIN` on older kernels) | load programs, attach uprobes and tracepoints |
+| `BPF` and `PERFMON` | load programs, attach uprobes and tracepoints; `SYS_ADMIN` also allows this, so a DaemonSet, which has it, captures HTTPS without them |
+| `SYS_ADMIN` (DaemonSet) | enter each pod's network namespace, to open pcap on its interfaces and read its listening ports, as for plain HTTP |
 | `hostPID` and the host's `/proc` at `/host/proc` | see the node's processes, with the PIDs the kernel reports |
 | `/sys/kernel/debug` (read-only) | tracepoint ids; the agent pins no BPF objects, so it needs no `/sys/fs/bpf` |
 | the CRI socket (DaemonSet) | map containers to their network namespaces |
-| `SYS_PTRACE` (Java) | write the control file of a JVM running as another user, read JVMs' `/proc/<pid>/maps` |
+| `SYS_PTRACE` (DaemonSet; Java in a sidecar) | open other processes' `/proc/<pid>/ns/net`, write the control file of a JVM running as another user, read JVMs' `/proc/<pid>/maps` |
 | `SETUID` and `SETGID` (Java, DaemonSet) | run the attach helper as each JVM's user and group |
 
-Without `SYS_PTRACE` the agent captures OpenSSL only; without `SETUID` and `SETGID`, a DaemonSet still captures JVMs started with `-javaagent`.
+Without `SYS_ADMIN` or `SYS_PTRACE`, a DaemonSet captures nothing, plain HTTP included; without `SETUID` and `SETGID`, it does not load the Java agent into running JVMs, and still captures JVMs started with `-javaagent`.
 `kube inject`, `kube helm-fragment` and `kube tf-fragment` with `--enable-https-capture` generate the sidecar container with its read-only mounts and `BPF`, `PERFMON` and, with `java`, `SYS_PTRACE` (`SidecarOpts` in `cmd/internal/kube/util.go`).
 `kube inject` also sets `hostPID: true` and adds the hostPath volumes the mounts name (`sys-kernel-debug`, `host-proc`; `httpsCaptureHostPaths` in the same file) to the pod.
 The Helm and Terraform fragments carry only the container, so they print what to add to the pod spec.
-The sidecar, in all three, runs under the runtime's default seccomp profile; it has no `SYS_ADMIN`, so that needs a runtime that allows `bpf` and `perf_event_open` with `BPF` and `PERFMON`, such as containerd 1.6.9 or newer.
+The sidecar, in all three, runs under the runtime's default seccomp profile, which allows `bpf` and `perf_event_open` with `BPF` and `PERFMON` from containerd 1.6.9.
+The generated sidecar has no `SYS_ADMIN`, and today its libssl uprobes do not attach without it (`perf_event_open` for the uprobe is denied), so HTTPS capture in a sidecar needs `SYS_ADMIN` added to the container.
 The programs only observe: they never change syscalls or packets, and the kernel verifier checks them before they load.
 
 ## 7. Privacy
@@ -154,7 +156,8 @@ HTTPS capture lets the agent see east-west traffic between services, which tends
 Captured messages go through the same witness and redaction path as HTTP capture: `Authorization` values are obfuscated, and `data_masks` redacts its sensitive keys and value patterns (`data_masks/redaction_config.yaml`) before anything leaves the host.
 HTTP/2 `:path` is split into path and query as an HTTP/1 request line is (`url.ParseRequestURI`), so query values are redacted like any query; a request whose `:path` does not parse is dropped and counted as `h2_bad_paths` in `ebpf-stats`.
 Path segments themselves are uploaded as captured, over both protocols: a token in the path (`/reset/<token>`) is not obfuscated, unless it matches a `data_masks` value pattern.
-Payloads are capped per read and write (section 5), and plaintext stays on the node until redacted: the BPF ring buffer is readable only by the agent that loaded the programs.
+Payloads are capped per read and write (section 5), and plaintext stays on the node until redacted.
+The agent pins no BPF objects, but the ring buffer is not private to it: any process on the node with `CAP_SYS_ADMIN`, which can open a BPF map by its id, can read it.
 There is no headers-only mode and no dry run yet: with HTTPS capture on, payloads up to the cap are captured.
 
 ## 8. Prior art

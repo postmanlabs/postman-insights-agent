@@ -305,9 +305,11 @@ func createPostmanSidecar(opts SidecarOpts) v1.Container {
 // the sidecar runs under the container runtime's default seccomp profile. It
 // is set on the sidecar only, never on the application's containers.
 //
-// The sidecar has BPF and PERFMON but not SYS_ADMIN. containerd's default
-// profile allows bpf and perf_event_open to such a container from 1.6.9;
-// older versions allow them only with SYS_ADMIN.
+// containerd's default profile allows bpf and perf_event_open to a container
+// with BPF and PERFMON from 1.6.9; older versions allow them only with
+// SYS_ADMIN. The sidecar is not given SYS_ADMIN, but today its libssl
+// uprobes do not attach without it (perf_event_open is denied), whatever the
+// seccomp profile.
 func (opts SidecarOpts) securityContext(caps []v1.Capability) *v1.SecurityContext {
 	sc := &v1.SecurityContext{Capabilities: &v1.Capabilities{Add: caps}}
 	if opts.EnableHTTPSCapture {

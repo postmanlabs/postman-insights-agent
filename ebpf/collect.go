@@ -67,9 +67,9 @@ type LoadArgs struct {
 	MaxCaptureBytes uint32
 
 	// EnforcePIDAllowlist gates whether the BPF probe ignores PIDs not in the
-	// target_pids map. When true, only PIDs discovered by the discovery
-	// subsystem (auto-populated via /proc scanning) are captured; when false,
-	// all TLS traffic is captured regardless of PID.
+	// target_pids map. Nothing fills that map, so true captures nothing; every
+	// caller leaves it false. Which processes are captured is decided by
+	// attaching the uprobes per PID, not by this map.
 	EnforcePIDAllowlist bool
 
 	// EnableJava also loads the Java TLS programs. Java capture is confined

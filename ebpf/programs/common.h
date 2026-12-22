@@ -29,8 +29,8 @@ struct {
 __u32 rate_cap_per_sec = 0;
 
 // Set from userspace at load time AND can be updated at runtime by the CPU
-// thermostat goroutine. Lives in .data (writable post-load). Clamped to
-// MAX_EVENT_PAYLOAD at compile time. Power of two recommended.
+// thermostat goroutine. Lives in .data (writable post-load). The programs
+// clamp it to MAX_EVENT_PAYLOAD on every event.
 __u32 max_capture_bytes = MAX_EVENT_PAYLOAD;
 
 // Network-namespace inode of the calling task. This is the routing key the

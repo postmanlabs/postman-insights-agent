@@ -110,14 +110,15 @@ func init() {
 		"Labels that exclude pods from capture (key=value pairs).",
 	)
 	// HTTPS capture flags - require the agent pod to have hostPID:true,
-	// CAP_BPF + CAP_PERFMON, and read-only /host/proc and /sys/kernel/debug
-	// volume mounts.
+	// CAP_BPF + CAP_PERFMON (on top of the CAP_SYS_ADMIN and CAP_SYS_PTRACE
+	// every DaemonSet needs), CAP_SETUID + CAP_SETGID for Java attach, and
+	// read-only /host/proc and /sys/kernel/debug volume mounts.
 	// See "Permissions" in docs/https-capture-design.md for the required pod spec.
 	runCmd.PersistentFlags().BoolVar(
 		&enableHTTPSCapture,
 		"enable-https-capture",
 		false,
-		"Capture HTTPS traffic using eBPF uprobes on libssl (requires hostPID:true, CAP_BPF + CAP_PERFMON).",
+		"Capture HTTPS traffic using eBPF: uprobes on libssl, and a Java agent in JVMs (requires hostPID:true, CAP_BPF + CAP_PERFMON; Java attach also CAP_SETUID + CAP_SETGID).",
 	)
 	runCmd.PersistentFlags().Uint32Var(
 		&httpsRateCapPerSec,
@@ -129,7 +130,7 @@ func init() {
 		&httpsBodySizeCap,
 		"https-body-size-cap",
 		0,
-		"Maximum bytes captured per HTTPS payload (0 = default 16384).",
+		"Maximum plaintext bytes captured per TLS read or write (0 = default 4096).",
 	)
 	runCmd.PersistentFlags().BoolVar(
 		&httpsNoThermostat,
@@ -141,7 +142,7 @@ func init() {
 		&httpsLibraries,
 		"https-libraries",
 		slices.Clone(ebpf.DefaultLibraries),
-		"TLS libraries to capture HTTPS traffic from: openssl, java (preview). Without java, the Java agent "+
+		"TLS libraries to capture HTTPS traffic from: openssl, java. Without java, the Java agent "+
 			"in running JVMs of monitored pods goes dormant.",
 	)
 	runCmd.PersistentFlags().Uint16Var(

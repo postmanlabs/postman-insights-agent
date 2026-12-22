@@ -548,7 +548,7 @@ func init() {
 		&httpsLibraries,
 		"https-libraries",
 		slices.Clone(ebpf.DefaultLibraries),
-		"TLS libraries to capture HTTPS traffic from: openssl, java (preview). Java needs JVMs started with "+
+		"TLS libraries to capture HTTPS traffic from: openssl, java. Java needs JVMs started with "+
 			"-javaagent here; only kube run loads the agent into running JVMs.",
 	)
 	Cmd.Flags().Uint32Var(

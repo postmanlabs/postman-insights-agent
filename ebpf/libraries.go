@@ -19,7 +19,7 @@ const (
 var SupportedLibraries = []string{LibraryOpenSSL, LibraryJava}
 
 // DefaultLibraries is the default of --https-libraries: every supported
-// library, so --enable-https-capture alone covers Java too (in preview).
+// library, so --enable-https-capture alone covers Java too.
 // --https-libraries=openssl turns Java capture off.
 var DefaultLibraries = []string{LibraryOpenSSL, LibraryJava}
 
