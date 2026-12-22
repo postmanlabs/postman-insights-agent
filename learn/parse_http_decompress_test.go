@@ -207,6 +207,72 @@ func TestCaptureUnparsableBody_RespectsDecompressionCap(t *testing.T) {
 	assert.LessOrEqual(t, len(responseBody(t, pw).GetPrimitive().GetStringValue().GetValue()), MaxDecompressedBodySize)
 }
 
+// A final boundary with no trailing CRLF, ending exactly at the cap, is a
+// valid multipart EOF, so the parse succeeds even though bytes were cut off.
+func TestParseHTTP_MultipartFinalBoundaryAtCap_MarksTruncatedWithoutPanic(t *testing.T) {
+	const head = "--b\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n"
+	const tail = "\r\n--b--"
+
+	var buf bytes.Buffer
+	w, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	require.NoError(t, err)
+	_, err = io.WriteString(w, head)
+	require.NoError(t, err)
+	_, err = io.Copy(w, io.LimitReader(neverEnding('a'), int64(MaxDecompressedBodySize-len(head)-len(tail))))
+	require.NoError(t, err)
+	_, err = io.WriteString(w, tail+"trailing bytes past the cap")
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	resp := newTestHTTPResponse(200, buf.Bytes(), "multipart/form-data; boundary=b", map[string][]string{"Content-Encoding": {"gzip"}}, nil)
+
+	var pw *PartialWitness
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("ParseHTTP panicked: %v", r)
+			}
+		}()
+		pw, err = ParseHTTP(resp)
+	}()
+	assertCappedWitness(t, pw, err)
+}
+
+type neverEnding byte
+
+func (b neverEnding) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = byte(b)
+	}
+	return len(p), nil
+}
+
+// Without Content-Encoding, the trial decompression is the only thing that
+// expands the body, so it must report hitting its own cap.
+func TestParseHTTP_FallbackDecompressionOverCap(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix string
+	}{
+		{"unparsable_clipped_body_marks_truncated", `"`},
+		{"parsable_clipped_prefix_marks_truncated", `{}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := bomb(t, tt.prefix, 2*MaxFallbackOutput, "gzip")
+			require.Less(t, len(in), MaxFallbackInput)
+
+			pw, err := ParseHTTP(newTestHTTPResponse(200, in, "application/json", map[string][]string{}, nil))
+			assertCappedWitness(t, pw, err)
+			if tt.name == "unparsable_clipped_body_marks_truncated" {
+				body := responseBody(t, pw).GetPrimitive().GetStringValue().GetValue()
+				assert.NotEmpty(t, body)
+				assert.True(t, strings.HasPrefix(body, tt.prefix+strings.Repeat("a", 1024)), "captured body lost the decompressed filler")
+			}
+		})
+	}
+}
+
 func TestCaptureUnparsableBody_Truncated_MarksTruncationError(t *testing.T) {
 	d := captureUnparsableBody(strings.NewReader("partial"), "application/json", 200, true)
 	assert.Equal(t, pb.HTTPBody_TRUNCATION_ERROR, d.GetMeta().GetHttp().GetBody().GetErrors())

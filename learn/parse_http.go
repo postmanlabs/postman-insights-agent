@@ -186,34 +186,49 @@ func ParseHTTP(elem akinet.ParsedNetworkContent) (*PartialWitness, error) {
 		if decodeStream.truncated {
 			capped = true
 		}
+
+		var fallbackBody []byte
+		var fallbackTruncated bool
 		if err != nil && !decodeStream.truncated {
 			// TODO: maybe don't do this if we *did* get a Content-Encoding header?
 			//
 			// Try common decompression algorithms to see if the body is compressed
 			// but did not have Content-Encoding header.
 			printer.Debugf("Failed to parse body, attempting common decompressions: %v\n", err)
-			fallbackReader, decompressErr := attemptDecompress(rawBody)
+			var decompressErr error
+			fallbackBody, fallbackTruncated, decompressErr = attemptDecompress(rawBody)
 			if decompressErr == nil {
-				bodyData, err = parseBody(contentType, fallbackReader, statusCode)
+				bodyData, err = parseBody(contentType, bytes.NewReader(fallbackBody), statusCode)
+				if fallbackTruncated {
+					capped = true
+				}
 			}
 		}
 
-		if err != nil {
+		truncated := decodeStream.truncated || fallbackTruncated
+		// Multipart metadata has no body to carry the truncation error, so a
+		// capped multipart body needs the raw-body fallback even when it parsed.
+		if err != nil || (truncated && bodyData.Meta.GetHttp().GetBody() == nil) {
 			// When the body is unparsable even after attempting fallback decompressions,
 			// we will try to capture the body as a string and indicate parsing error in the body meta
-			bodyStream := rawBody.CreateReader()
-			// we are ignoring the error from decodeBody here
-			// if the decodeStream is nil, we will capture a placeholder bodyData that would say we received an unparsable body
-			redecoded, _ := decodeBody(headers, bodyStream, bodyDecompressed)
-			// truncated is only known after captureUnparsableBody drains the
-			// stream, so pass false here and correct Errors from the post-copy
-			// flag below.
-			bodyData = captureUnparsableBody(redecoded, contentType, statusCode, false)
-			if redecoded != nil && redecoded.truncated {
-				bodyData.Meta.GetHttp().GetBody().Errors = pb.HTTPBody_TRUNCATION_ERROR
-				capped = true
+			if fallbackTruncated {
+				// The fallback decompression clipped the body, so its truncated
+				// bytes are a better witness than a PARSING_ERROR on the
+				// still-compressed original.
+				bodyData = captureUnparsableBody(bytes.NewReader(fallbackBody), contentType, statusCode, true)
+			} else {
+				bodyStream := rawBody.CreateReader()
+				// Ignore decode errors here.
+				redecoded, _ := decodeBody(headers, bodyStream, bodyDecompressed)
+				// Redecoding discovers its own truncation only while the body
+				// is captured, so correct Errors from its post-copy flag below.
+				bodyData = captureUnparsableBody(redecoded, contentType, statusCode, truncated)
+				if redecoded != nil && redecoded.truncated {
+					bodyData.Meta.GetHttp().GetBody().Errors = pb.HTTPBody_TRUNCATION_ERROR
+					capped = true
+				}
 			}
-		} else if decodeStream.truncated {
+		} else if truncated {
 			bodyData.Meta.GetHttp().GetBody().Errors = pb.HTTPBody_TRUNCATION_ERROR
 		}
 
@@ -285,10 +300,11 @@ func decompress(compression string, body io.Reader) (io.Reader, error) {
 
 // Our only means of success seems to be reading all the way to the end.
 // We limit the amount of space that can be produced that way (and the largest
-// body we are willing to try.)
-func attemptDecompress(body memview.MemView) (io.Reader, error) {
+// body we are willing to try.) The boolean reports whether the cap clipped the
+// returned bytes.
+func attemptDecompress(body memview.MemView) ([]byte, bool, error) {
 	if body.Len() > MaxFallbackInput {
-		return nil, errors.New("body too large to attempt trial decompression")
+		return nil, false, errors.New("body too large to attempt trial decompression")
 	}
 
 	for _, algorithm := range fallbackDecompressions {
@@ -296,13 +312,13 @@ func attemptDecompress(body memview.MemView) (io.Reader, error) {
 		if err != nil {
 			continue
 		}
-		limitReader := &io.LimitedReader{R: dr, N: MaxFallbackOutput}
+		limitReader := newCappedReader(dr, MaxFallbackOutput)
 		bufferedResult, err := ioutil.ReadAll(limitReader)
 		if err == nil {
-			return bytes.NewReader(bufferedResult), nil
+			return bufferedResult, limitReader.truncated, nil
 		}
 	}
-	return nil, errors.New("unrecognized compression type")
+	return nil, false, errors.New("unrecognized compression type")
 }
 
 // Handles character encoding and decompression.
