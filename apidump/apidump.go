@@ -1517,7 +1517,7 @@ func (a *apidump) Run() error {
 		_ = https.start(httpsCtx, args, pool, httpsCollector, &doneWG, apidumpAmplitudeTelemetry,
 			a.traceTags[tags.XAkitaKubernetesPod])
 		printer.Stderr.Infof("HTTPS capture (eBPF) started with libraries=%s, body-cap=%d.\n",
-			https.libraries, args.HTTPS.BodySizeCap)
+			https.libraries, https.bodyCap)
 	}
 
 	// All configured capture pipelines have been started -- this is the first

@@ -341,6 +341,10 @@ func (nc *NodeCollector) Manager() *uprobes.Manager { return nc.mgr }
 // unknown; see PodNetnsSkipReason.
 func (nc *NodeCollector) HostNetns() uint64 { return nc.hostNetns }
 
+// MaxCaptureBytes is the payload cap the programs were loaded with, before
+// the thermostat lowers it.
+func (nc *NodeCollector) MaxCaptureBytes() uint32 { return nc.maxCaptureBytes }
+
 // Libraries returns the TLS libraries nc captures from: those it was
 // configured for, without Java when the Java programs did not load.
 func (nc *NodeCollector) Libraries() Libraries {

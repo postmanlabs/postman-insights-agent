@@ -206,9 +206,11 @@ func TestPrepareHTTPSCapture(t *testing.T) {
 	a.HTTPS.Enabled = true
 	a.HTTPS.Libraries = ebpf.Libraries{Java: true}
 	a.HTTPS.NodeCollector = &ebpf.NodeCollector{}
+	a.HTTPS.BodySizeCap = 16384 // not used: the NodeCollector's cap applies
 	h := prepareHTTPSCapture(&a)
 	if assert.NotNil(t, h) {
 		assert.Equal(t, ebpf.Libraries{Java: true}, h.libraries)
+		assert.Equal(t, a.HTTPS.NodeCollector.MaxCaptureBytes(), h.bodyCap)
 		assert.Nil(t, h.standalone)
 	}
 }
