@@ -1443,3 +1443,58 @@ func TestH2_NoPath(t *testing.T) {
 		t.Errorf("bad paths = %d, want 0", got)
 	}
 }
+
+// A message starts with its first headers and ends with its stream.
+func TestH2_MessageTimes(t *testing.T) {
+	headers := func(endStream bool, name, value string) []byte {
+		return buildHeadersFrame(t, 1, endStream, []hpack.HeaderField{{Name: name, Value: value}})
+	}
+	for name, tc := range map[string]struct {
+		frames     [][]byte // one every 10s, from 10s
+		start, end int64    // seconds
+	}{
+		"ending on headers": {
+			frames: [][]byte{headers(true, ":status", "204")},
+			start:  10, end: 10,
+		},
+		"body in several frames": {
+			frames: [][]byte{
+				headers(false, ":status", "200"),
+				buildDataFrame(1, false, []byte("foo")),
+				buildDataFrame(1, true, []byte("bar")),
+			},
+			start: 10, end: 30,
+		},
+		"trailers": {
+			frames: [][]byte{
+				headers(false, ":status", "200"),
+				buildDataFrame(1, false, []byte("foo")),
+				headers(true, "grpc-status", "0"),
+			},
+			start: 10, end: 30,
+		},
+		"after an interim response": {
+			frames: [][]byte{
+				headers(false, ":status", "100"),
+				headers(false, ":status", "200"),
+				buildDataFrame(1, true, []byte("foo")),
+			},
+			start: 20, end: 30,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestH2State()
+			var out []akinet.ParsedNetworkTraffic
+			for i, frame := range tc.frames {
+				out = append(out, s.feed(frame, time.Unix(int64(10*(i+1)), 0), "iface-1")...)
+			}
+			if len(out) != 1 {
+				t.Fatalf("got %d messages, want 1", len(out))
+			}
+			start, end := out[0].ObservationTime.Unix(), out[0].FinalPacketTime.Unix()
+			if start != tc.start || end != tc.end {
+				t.Errorf("times = %d to %d, want %d to %d", start, end, tc.start, tc.end)
+			}
+		})
+	}
+}

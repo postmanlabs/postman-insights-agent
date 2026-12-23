@@ -871,3 +871,51 @@ func TestAdapter_H2BadPath_DroppedAndCounted(t *testing.T) {
 		t.Errorf("Path, RawQuery = %q, %q, want /ok, token=s3cr3t", req.URL.Path, req.URL.RawQuery)
 	}
 }
+
+// A message spanning several reads starts at its first read and ends at its last.
+func TestAdapter_HTTP1TimesAcrossReads(t *testing.T) {
+	type times struct{ start, end int } // seconds
+	for name, tc := range map[string]struct {
+		reads []string // one every 10s, from 10s
+		want  []times
+	}{
+		"request": {
+			reads: []string{"POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 6\r\n\r\n", "foo", "bar"},
+			want:  []times{{10, 30}},
+		},
+		"response": {
+			reads: []string{"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n", "foo", "bar"},
+			want:  []times{{10, 30}},
+		},
+		"starting in the previous message's last read": {
+			reads: []string{
+				"HTTP/1.1 204 No Content\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n",
+				"foo",
+				"bar",
+			},
+			want: []times{{10, 10}, {10, 30}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, out := newTestAdapter(t)
+			for i, read := range tc.reads {
+				ev := &SSLEvent{PID: 1, SSLCtx: 1, Direction: DirIngress,
+					LenCaptured: uint32(len(read)), LenTotal: uint32(len(read)),
+					TimestampNS: uint64(time.Duration(10*(i+1)) * time.Second)}
+				copy(ev.Payload[:], read)
+				a.Feed(ev, time.Unix(0, 0))
+			}
+
+			if len(out) != len(tc.want) {
+				t.Fatalf("got %d messages, want %d", len(out), len(tc.want))
+			}
+			for i, want := range tc.want {
+				pnt := <-out
+				got := times{int(pnt.ObservationTime.Unix()), int(pnt.FinalPacketTime.Unix())}
+				if got != want {
+					t.Errorf("message %d: times = %+v, want %+v", i, got, want)
+				}
+			}
+		})
+	}
+}

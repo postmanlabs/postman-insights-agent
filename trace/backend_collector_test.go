@@ -2312,3 +2312,51 @@ func TestEventTimestampsStampedBothArrivalOrders(t *testing.T) {
 		})
 	}
 }
+
+// An eBPF response that starts before its request ends must keep a positive
+// latency, or the back end drops the witness.
+func TestLatencyOfResponseStartingBeforeRequestEnds(t *testing.T) {
+	const tls, plaintext = akinet.TransportSecurityTLS, akinet.TransportSecurityPlaintext
+	start := time.Now()
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+
+	for name, tc := range map[string]struct {
+		security          akinet.TransportSecurity
+		request, response [2]int // start and end, in ms
+		want              float32
+	}{
+		"response ends after the request":     {tls, [2]int{0, 20}, [2]int{5, 30}, 0.001},
+		"response ends before the request":    {tls, [2]int{0, 20}, [2]int{5, 10}, 0.001},
+		"response starts as the request ends": {tls, [2]int{0, 20}, [2]int{20, 30}, 0.001},
+		"response older than the request":     {tls, [2]int{10, 20}, [2]int{5, 30}, -15},
+		"packet capture":                      {plaintext, [2]int{0, 20}, [2]int{5, 30}, -15},
+	} {
+		for _, requestFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, request first %t", name, requestFirst), func(t *testing.T) {
+				first, second := tc.request, tc.response
+				if !requestFirst {
+					first, second = second, first
+				}
+				meta := &pb.HTTPMethodMeta{}
+				w := &witnessWithInfo{
+					isRequest:       requestFirst,
+					observationTime: at(first[0]),
+					finalPacketTime: at(first[1]),
+					witness: &pb.Witness{Method: &pb.Method{Meta: &pb.MethodMeta{
+						Meta: &pb.MethodMeta_Http{Http: meta},
+					}}},
+					timings: &witnessTimings{},
+				}
+
+				w.computeProcessingLatency(capturestats.New(), !requestFirst, akinet.ParsedNetworkTraffic{
+					TransportSecurity: tc.security,
+					ObservationTime:   at(second[0]),
+					FinalPacketTime:   at(second[1]),
+				})
+
+				assert.Equal(t, tc.want, meta.ProcessingLatency)
+				assert.False(t, w.timings.respRecv.Before(w.timings.respStart), "response ends before it starts")
+			})
+		}
+	}
+}
