@@ -55,6 +55,46 @@ func bomb(t *testing.T, prefix string, n int64, encs ...string) []byte {
 	return buf.Bytes()
 }
 
+func gzipMember(t *testing.T, body string, extraSize int) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+	w, err := gzip.NewWriterLevel(&buf, gzip.NoCompression)
+	require.NoError(t, err)
+	w.Header.Extra = bytes.Repeat([]byte{'x'}, extraSize)
+	_, err = io.WriteString(w, body)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	return buf.Bytes()
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+type repeatingReader struct {
+	data []byte
+	off  int
+}
+
+func (r *repeatingReader) Read(p []byte) (int, error) {
+	read := 0
+	for len(p) > 0 {
+		n := copy(p, r.data[r.off:])
+		r.off = (r.off + n) % len(r.data)
+		p = p[n:]
+		read += n
+	}
+	return read, nil
+}
+
 func encodingHeaders(encs ...string) http.Header {
 	h := http.Header{}
 	h.Set("Content-Type", "text/plain")
@@ -106,6 +146,61 @@ func TestDecodeBody_CapsStackedGzipBomb(t *testing.T) {
 	assert.True(t, r.truncated)
 }
 
+func TestDecodeBody_IntermediateLayerOverCap_MarksWitnessTruncated(t *testing.T) {
+	const memberSize = 32 * 1024
+	members := make([][]byte, MaxDecompressedBodySize/memberSize+1)
+	members[0] = gzipMember(t, `"`, memberSize)
+	for i := 1; i < len(members); i++ {
+		members[i] = gzipMember(t, "", memberSize)
+	}
+
+	in := bomb(t, string(bytes.Join(members, nil)), 0, "br")
+	require.Less(t, len(in), memberSize)
+
+	r, err := decodeBody(encodingHeaders("gzip", "br"), bytes.NewReader(in), false)
+	require.NoError(t, err)
+	got, err := io.ReadAll(r)
+	if err != nil {
+		assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	}
+	assert.Equal(t, `"`, string(got))
+	assert.True(t, r.truncated)
+
+	resp := newTestHTTPResponse(200, in, "application/json", map[string][]string{"Content-Encoding": {"gzip", "br"}}, nil)
+	pw, err := ParseHTTP(resp)
+	assertCappedWitness(t, pw, err)
+}
+
+func TestDecodeBody_ConcatenatedGzipMembers_BoundsInputAndMarksWitnessTruncated(t *testing.T) {
+	const inputLimit = 4 * MaxDecompressedBodySize
+	// An endless stream of valid members cannot terminate header parsing on its own.
+	body := io.MultiReader(bytes.NewReader(gzipMember(t, "small", 0)), &repeatingReader{data: gzipMember(t, "", 65535)})
+	counted := &countingReader{r: io.LimitReader(body, 2*inputLimit)}
+
+	r, err := decodeBody(encodingHeaders("gzip"), counted, false)
+	require.NoError(t, err)
+	got, err := io.ReadAll(r)
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	assert.Equal(t, "small", string(got))
+	assert.True(t, r.truncated)
+	assert.LessOrEqual(t, counted.n, int64(inputLimit+1))
+
+	encoded := bytes.Join(membersForInputBound(t), nil)
+	resp := newTestHTTPResponse(200, encoded, "text/plain", map[string][]string{"Content-Encoding": {"gzip"}}, nil)
+	pw, err := ParseHTTP(resp)
+	assertCappedWitness(t, pw, err)
+}
+
+func membersForInputBound(t *testing.T) [][]byte {
+	t.Helper()
+
+	members := make([][]byte, 4*MaxDecompressedBodySize/(32*1024)+1)
+	for i := range members {
+		members[i] = gzipMember(t, "", 32*1024)
+	}
+	return members
+}
+
 func TestDecodeBody_RejectsTooManyStackedEncodings(t *testing.T) {
 	over := strings.Repeat("identity,", MaxStackedEncodings) + "identity"
 	atLimit := strings.TrimSuffix(strings.Repeat("identity,", MaxStackedEncodings), ",")
@@ -131,6 +226,16 @@ func TestDecodeBody_RejectsTooManyStackedEncodings(t *testing.T) {
 			assert.Nil(t, r)
 		})
 	}
+}
+
+func TestDecodeBody_CommaDenseHeaderOverLimit_RejectsWithBoundedAllocation(t *testing.T) {
+	header := "identity,identity,identity,identity,identity," + strings.Repeat("identity,", 100000) + "identity"
+	allocs := testing.AllocsPerRun(20, func() {
+		r, err := decodeBody(encodingHeaders(header), strings.NewReader("hi"), false)
+		assert.True(t, errors.Is(err, ErrTooManyStackedEncodings), "got %v", err)
+		assert.Nil(t, r)
+	})
+	assert.Less(t, allocs, 30.0)
 }
 
 func TestDecodeBody_SplitsCommaSeparatedEncodings(t *testing.T) {

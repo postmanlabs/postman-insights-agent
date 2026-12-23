@@ -85,6 +85,7 @@ type cappedReader struct {
 	limit     int64
 	read      int64
 	truncated bool
+	reportTo  *cappedReader
 }
 
 func newCappedReader(r io.Reader, limit int64) *cappedReader {
@@ -97,6 +98,9 @@ func (c *cappedReader) Read(p []byte) (int, error) {
 		n, err := c.r.Read(probe[:])
 		if n > 0 {
 			c.truncated = true
+			if c.reportTo != nil {
+				c.reportTo.truncated = true
+			}
 			return 0, io.EOF
 		}
 		return 0, err
@@ -322,19 +326,26 @@ func attemptDecompress(body memview.MemView) ([]byte, bool, error) {
 
 // Handles character encoding and decompression.
 func decodeBody(headers http.Header, body io.Reader, bodyDecompressed bool) (*cappedReader, error) {
+	decodeStream := newCappedReader(body, MaxDecompressedBodySize)
+
 	// Handle decompression first.
 	if !bodyDecompressed {
 		var encodings []string
 		for _, line := range headers[http.CanonicalHeaderKey("Content-Encoding")] {
-			for _, tok := range strings.Split(line, ",") {
-				tok = strings.ToLower(strings.TrimSpace(tok))
+			for {
+				var tok string
+				tok, line, _ = strings.Cut(line, ",")
+				tok = strings.TrimSpace(tok)
 				if tok != "" {
-					encodings = append(encodings, tok)
+					if len(encodings) == MaxStackedEncodings {
+						return nil, ErrTooManyStackedEncodings
+					}
+					encodings = append(encodings, strings.ToLower(tok))
+				}
+				if line == "" {
+					break
 				}
 			}
-		}
-		if len(encodings) > MaxStackedEncodings {
-			return nil, ErrTooManyStackedEncodings
 		}
 		if len(encodings) > 0 {
 			printer.Debugf("Detected Content-Encoding header: %s\n", encodings)
@@ -342,11 +353,20 @@ func decodeBody(headers http.Header, body io.Reader, bodyDecompressed bool) (*ca
 		// Content-Encoding is listed in the order applied, so we reverse the
 		// order to decompress.
 		for i := len(encodings) - 1; i >= 0; i-- {
-			if b, err := decompress(encodings[i], body); err != nil {
+			// Bound header parsing while allowing compressed bodies to exceed the decoded-body limit.
+			input := newCappedReader(body, 4*MaxDecompressedBodySize)
+			input.reportTo = decodeStream
+			b, err := decompress(encodings[i], input)
+			if err != nil {
+				if decodeStream.truncated {
+					decodeStream.r = strings.NewReader("")
+					return decodeStream, nil
+				}
 				return nil, errors.Wrapf(err, "failed to decompress body with %s", encodings[i])
-			} else {
-				body = b
 			}
+			layer := newCappedReader(b, MaxDecompressedBodySize)
+			layer.reportTo = decodeStream
+			body = layer
 		}
 	}
 
@@ -371,7 +391,8 @@ func decodeBody(headers http.Header, body io.Reader, bodyDecompressed bool) (*ca
 		}
 	}
 
-	return newCappedReader(body, MaxDecompressedBodySize), nil
+	decodeStream.r = body
+	return decodeStream, nil
 }
 
 func limitedBufferBody(bodyStream io.Reader, limit int64) ([]byte, error) {
