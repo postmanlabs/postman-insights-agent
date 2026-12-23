@@ -104,12 +104,14 @@ The node's `ebpf-stats` line counts data frames without addresses (`java_conn_un
 
 | Layer | Where | Flag (default) |
 |---|---|---|
-| 1. Payload truncation | kernel | `--https-body-size-cap` (bytes per read or write: 4096 for `kube run`, the DaemonSet; 16384 for `apidump` and the sidecar) |
+| 1. Payload truncation | kernel | `--https-body-size-cap` (bytes per read or write: 16384) |
 | 2. Per-PID rate cap | kernel token bucket, refilled every second | `--https-rate-cap-per-sec` (0, off) |
 | 5. CPU thermostat: halves the payload cap while the agent's own CPU is high, and raises it back when it falls | userspace (`ebpf/thermostat_linux.go`) | `--no-thermostat` (false: the thermostat runs) |
 
+The node's `ebpf-stats` line counts the events the rate cap dropped (`rate_capped`, and `java_rate_capped` for Java).
 Layer 4 is the witness rate limit of the HTTP path (`trace/rate_limit.go`), which HTTPS capture goes through unchanged; layer 3, a reservoir per route, was planned and is not built.
 The Java agents read the kernel's current payload cap from the control file, so they copy no more than the kernel keeps.
+`kube run` sets the Go memory limit to 90% of its container's memory limit, so that garbage collection runs more often as the agent nears that limit; `GOMEMLIMIT` overrides it.
 
 ### HTTP/2 decoder limits
 

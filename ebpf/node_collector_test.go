@@ -39,7 +39,7 @@ func TestNodeCollectorConfig_ZeroValue(t *testing.T) {
 }
 
 func TestNodeCollectorConfig_MaxCaptureBytes(t *testing.T) {
-	assert.Equal(t, uint32(4096), NodeCollectorConfig{}.maxCaptureBytes(), "default")
+	assert.Equal(t, uint32(16384), NodeCollectorConfig{}.maxCaptureBytes(), "default")
 	assert.Equal(t, uint32(16384), NodeCollectorConfig{MaxCaptureBytes: 16384}.maxCaptureBytes(), "override")
 	assert.Equal(t, uint32(1024), NodeCollectorConfig{MaxCaptureBytes: 1024}.maxCaptureBytes(), "override below the default")
 }

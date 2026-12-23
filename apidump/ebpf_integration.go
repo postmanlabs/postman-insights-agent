@@ -31,6 +31,7 @@ type HTTPSCaptureStats struct {
 	EventsEmitted   uint64
 	EventsDropped   uint64 // ringbuf full
 	ReadFailures    uint64 // probe_read_user failures
+	RateCapped      uint64 // dropped by the per-process rate cap
 	BytesCaptured   uint64
 	MessagesEmitted uint64 // HTTP messages parsed (from adapter)
 	FlowsDropped    uint64 // adapter flow drops (parse error / oversize)
@@ -47,6 +48,7 @@ type HTTPSCaptureStats struct {
 	JavaFrames        uint64 // frames written by Java agents on this node
 	JavaEvents        uint64 // frames forwarded as events
 	JavaDropped       uint64 // ring buffer full
+	JavaRateCapped    uint64 // dropped by the per-process rate cap
 	JavaNetnsRejected uint64 // frames from pods that are not monitored
 	JavaMalformed     uint64 // frames that failed validation
 	JavaConnUnbound   uint64 // data frames sent without their connection's addresses
@@ -105,29 +107,29 @@ func (s HTTPSCaptureStats) format(scope statsScope) string {
 		return line
 	case scopeNode:
 		line = fmt.Sprintf(
-			"probes=%d events=%d bytes=%d dropped_ringbuf=%d read_failures=%d cap_bytes=%d cpu=%.1f%%",
-			s.ProbesAttached, s.EventsEmitted, s.BytesCaptured, s.EventsDropped, s.ReadFailures,
+			"probes=%d events=%d bytes=%d dropped_ringbuf=%d rate_capped=%d read_failures=%d cap_bytes=%d cpu=%.1f%%",
+			s.ProbesAttached, s.EventsEmitted, s.BytesCaptured, s.EventsDropped, s.RateCapped, s.ReadFailures,
 			s.CurrentCapBytes, s.CPUPercent)
 		if s.JavaEnabled {
 			line += fmt.Sprintf(
-				" java_frames=%d java_events=%d java_dropped_ringbuf=%d java_netns_rejected=%d java_malformed=%d"+
+				" java_frames=%d java_events=%d java_dropped_ringbuf=%d java_rate_capped=%d java_netns_rejected=%d java_malformed=%d"+
 					" java_conn_unbound=%d java_conn_handoffs=%d",
-				s.JavaFrames, s.JavaEvents, s.JavaDropped, s.JavaNetnsRejected, s.JavaMalformed,
+				s.JavaFrames, s.JavaEvents, s.JavaDropped, s.JavaRateCapped, s.JavaNetnsRejected, s.JavaMalformed,
 				s.JavaConnUnbound, s.JavaConnHandoffs)
 		}
 	default:
 		line = fmt.Sprintf(
 			"probes=%d flows_active=%d events=%d bytes=%d msgs=%d "+
-				"dropped_ringbuf=%d dropped_flows=%d read_failures=%d "+
+				"dropped_ringbuf=%d rate_capped=%d dropped_flows=%d read_failures=%d "+
 				"h2_hpack_desyncs=%d conns_reused=%d h2_dropped_flows=%d h2_decoder_panics=%d h2_bad_paths=%d cap_bytes=%d cpu=%.1f%%",
 			s.ProbesAttached, s.FlowsActive, s.EventsEmitted, s.BytesCaptured,
-			s.MessagesEmitted, s.EventsDropped, s.FlowsDropped, s.ReadFailures,
+			s.MessagesEmitted, s.EventsDropped, s.RateCapped, s.FlowsDropped, s.ReadFailures,
 			s.H2HPACKDesyncs, s.ConnsReused, s.H2FlowsDropped, s.H2DecoderPanics, s.H2BadPaths, s.CurrentCapBytes, s.CPUPercent)
 		if s.JavaEnabled {
 			line += fmt.Sprintf(
-				" java_frames=%d java_events=%d java_dropped_ringbuf=%d java_netns_rejected=%d java_malformed=%d"+
+				" java_frames=%d java_events=%d java_dropped_ringbuf=%d java_rate_capped=%d java_netns_rejected=%d java_malformed=%d"+
 					" java_conn_unbound=%d java_conn_handoffs=%d java_agents_alive=%d java_agents_capturing=%d",
-				s.JavaFrames, s.JavaEvents, s.JavaDropped, s.JavaNetnsRejected, s.JavaMalformed,
+				s.JavaFrames, s.JavaEvents, s.JavaDropped, s.JavaRateCapped, s.JavaNetnsRejected, s.JavaMalformed,
 				s.JavaConnUnbound, s.JavaConnHandoffs, s.JavaAgentsAlive, s.JavaAgentsCapturing)
 		}
 	}
@@ -213,6 +215,9 @@ func readHTTPSStats(scope statsScope, src httpsStatsSources) HTTPSCaptureStats {
 		if v, err := src.ldr.ReadCounter(loader.CounterBytesCaptured); err == nil {
 			s.BytesCaptured = v
 		}
+		if v, err := src.ldr.ReadCounter(loader.CounterRateCapped); err == nil {
+			s.RateCapped = v
+		}
 		if s.JavaEnabled {
 			for _, c := range []struct {
 				idx uint32
@@ -221,6 +226,7 @@ func readHTTPSStats(scope statsScope, src httpsStatsSources) HTTPSCaptureStats {
 				{loader.JavaCounterFramesSeen, &s.JavaFrames},
 				{loader.JavaCounterEventsEmitted, &s.JavaEvents},
 				{loader.JavaCounterEventsDropped, &s.JavaDropped},
+				{loader.JavaCounterRateCapped, &s.JavaRateCapped},
 				{loader.JavaCounterNetnsRejected, &s.JavaNetnsRejected},
 				{loader.JavaCounterMalformed, &s.JavaMalformed},
 				{loader.JavaCounterConnUnbound, &s.JavaConnUnbound},
