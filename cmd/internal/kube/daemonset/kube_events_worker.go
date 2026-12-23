@@ -543,8 +543,8 @@ func (d *Daemonset) configurePod(
 // boolean is logged and ignored, as if the container did not set it; it does
 // not undo a true value in another container.
 func podDisablesReproMode(podName string, containerConfigMap map[string]containerConfig) bool {
-	for _, containerUUID := range slices.Sorted(stdmaps.Keys(containerConfigMap)) {
-		value := containerConfigMap[containerUUID].disableReproMode
+	for containerUUID, cfg := range containerConfigMap {
+		value := cfg.disableReproMode
 		if value == "" {
 			continue
 		}
