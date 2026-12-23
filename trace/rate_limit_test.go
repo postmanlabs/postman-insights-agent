@@ -143,6 +143,8 @@ func TestRateLimit_ClassifiesUnmatchedResponses(t *testing.T) {
 		}
 	}
 
+	c.dropHeldResponses(time.Now())
+
 	snapshot := stats.Snapshot()
 	if got := snapshot.ResponsesDroppedNoMatchingRequest; got != 4 {
 		t.Fatalf("expected four unmatched responses, got %d", got)
@@ -216,6 +218,9 @@ func TestRateLimit_ClassifiesUnmatchedResponsesByConnectionContext(t *testing.T)
 		t.Fatalf("processing contextless response: %v", err)
 	}
 
+	local.dropHeldResponses(time.Now())
+	other.dropHeldResponses(time.Now())
+
 	snapshot := stats.Snapshot()
 	if snapshot.ResponsesDroppedNoMatchingRequestRequestSeenLocalCollector != 1 ||
 		snapshot.ResponsesDroppedNoMatchingRequestRequestSeenOtherCollector != 1 ||
@@ -271,6 +276,8 @@ func TestRateLimit_AttributesKeyMismatchToSameStream(t *testing.T) {
 		t.Fatalf("processing mismatched response: %v", err)
 	}
 
+	c.dropHeldResponses(time.Now())
+
 	snapshot := stats.Snapshot()
 	if snapshot.ResponsesDroppedNoMatchingRequestRequestSeenSameStream != 1 {
 		t.Fatalf("expected one same-stream attribution, got %+v", snapshot)
@@ -325,6 +332,8 @@ func TestRateLimit_PublishesUnmatchedResponsesForPairExpiry(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("processing unmatched response: %v", err)
 	}
+
+	c.dropHeldResponses(time.Now())
 
 	streamKey, ok := streamContextKey(streamID)
 	if !ok {
