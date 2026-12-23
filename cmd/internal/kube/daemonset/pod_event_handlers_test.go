@@ -331,3 +331,25 @@ func TestCheckPodsHealthSkipsStartingPod(t *testing.T) {
 		t.Fatal("the health check configured a pod that is still starting")
 	}
 }
+
+func TestFinishedPodIsNotTrackedAtStartup(t *testing.T) {
+	finished := &coreV1.Pod{
+		ObjectMeta: metaV1.ObjectMeta{Namespace: "default", Name: "job-a", UID: "job-a-uid"},
+		Spec:       coreV1.PodSpec{Containers: []coreV1.Container{{Name: "job", Image: "example/job:latest"}}},
+		Status:     coreV1.PodStatus{Phase: coreV1.PodSucceeded},
+	}
+	starting := startingPodWithSidecarOnly()
+	env := newPodInformerTestEnv(t, finished, starting)
+	d := testDaemonsetForInformer(env.informer)
+
+	require.NoError(t, d.StartProcessInExistingPods())
+	require.NoError(t, d.registerPodEventHandlers(env.stopCh))
+	waitFor(t, func() bool {
+		_, ok := d.PodArgsByNameMap.Load(starting.UID)
+		return ok
+	})
+
+	if _, ok := d.PodArgsByNameMap.Load(finished.UID); ok {
+		t.Fatal("a finished pod was tracked")
+	}
+}

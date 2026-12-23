@@ -237,6 +237,9 @@ func (d *Daemonset) handlePodAddEvent(pod coreV1.Pod) {
 	if _, loaded := d.PodArgsByNameMap.Load(pod.UID); loaded {
 		return
 	}
+	if podHasFinished(pod) {
+		return
+	}
 
 	// Filter out pods that do not have the agent sidecar container
 	podsWithoutAgentSidecar, err := d.KubeClient.FilterPodsByContainerImage([]coreV1.Pod{pod}, agentImage, true)
@@ -391,6 +394,12 @@ func (d *Daemonset) handlePodModifyEvent(pod coreV1.Pod) {
 			return
 		}
 	}
+}
+
+// podHasFinished reports whether all of the pod's containers have exited for
+// good, so it will not produce traffic.
+func podHasFinished(pod coreV1.Pod) bool {
+	return pod.Status.Phase == coreV1.PodSucceeded || pod.Status.Phase == coreV1.PodFailed
 }
 
 // podReadyToConfigure reports whether every container has started, so that

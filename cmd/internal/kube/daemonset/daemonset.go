@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -655,6 +656,7 @@ func (d *Daemonset) StartProcessInExistingPods() error {
 	if err != nil {
 		return errors.Wrap(err, "failed to filter pods by container image")
 	}
+	podsWithoutAgentSidecar = slices.DeleteFunc(podsWithoutAgentSidecar, podHasFinished)
 
 	// Discovery is observed after the sidecar filter, matching
 	// handlePodAddEvent: a pod carrying the agent sidecar belongs to that
