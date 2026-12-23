@@ -53,12 +53,19 @@ func TestRateLimit_HeldResponseFollowsItsRequest(t *testing.T) {
 	c, next, stats := newHoldingCollector(t, 1000)
 	streamID := uuid.New()
 
+	// Sent while the request body was still on its way.
+	start := time.Now()
 	body := []byte("early")
-	require.NoError(t, c.Process(response(streamID, 1, body)))
+	early := response(streamID, 1, body)
+	early.ObservationTime = start.Add(time.Millisecond)
+	require.NoError(t, c.Process(early))
 	assert.Empty(t, next.messages)
 	copy(body, "reuse")
 
-	require.NoError(t, c.Process(request(streamID, 1)))
+	upload := request(streamID, 1)
+	upload.ObservationTime = start
+	upload.FinalPacketTime = start.Add(2 * time.Millisecond)
+	require.NoError(t, c.Process(upload))
 	require.Len(t, next.messages, 2)
 	assert.IsType(t, akinet.HTTPRequest{}, next.messages[0])
 	held := next.messages[1].(akinet.HTTPResponse)
@@ -149,6 +156,39 @@ func TestHeldResponses_CountHeaders(t *testing.T) {
 		}},
 	}
 	assert.Len(t, newHeldResponses().add(large), 1)
+
+	// Each field costs memory even when it has no text.
+	large.pnt.Content = akinet.HTTPResponse{
+		Header: http.Header{"X": make([]string, heldResponsesMaxBytes/32)},
+	}
+	assert.Len(t, newHeldResponses().add(large), 1)
+}
+
+// If capture loses packets, two pipelined requests can be delivered after the
+// response to the first one. The excluded first request is filtered, and the
+// second must not pick up that response.
+func TestRateLimit_DropsHeldResponseThatStartedAfterTheRequestEnded(t *testing.T) {
+	c, next, stats := newHoldingCollector(t, 1000)
+	filtered := NewHTTPPathFilterCollector([]*regexp.Regexp{regexp.MustCompile("/private")}, c, stats)
+	streamID := uuid.New()
+	start := time.Now()
+	pipelined := func(path string, sent time.Time) akinet.ParsedNetworkTraffic {
+		return akinet.ParsedNetworkTraffic{
+			Content:         akinet.HTTPRequest{StreamID: streamID, Seq: 1, URL: &url.URL{Path: path}},
+			ObservationTime: sent,
+			FinalPacketTime: sent,
+		}
+	}
+
+	reply := response(streamID, 1, []byte("secret"))
+	reply.ObservationTime = start.Add(2 * time.Millisecond)
+	require.NoError(t, filtered.Process(reply))
+	require.NoError(t, filtered.Process(pipelined("/private", start)))
+	require.NoError(t, filtered.Process(pipelined("/public", start.Add(time.Millisecond))))
+
+	require.Len(t, next.messages, 1)
+	assert.IsType(t, akinet.HTTPRequest{}, next.messages[0])
+	assert.EqualValues(t, 1, stats.Snapshot().ResponsesDroppedNoMatchingRequest)
 }
 
 // An excluded request never reaches the rate limiter, so nothing of its early

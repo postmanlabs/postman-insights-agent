@@ -14,9 +14,13 @@ const (
 	// a request still waiting downstream can be attributed to it.
 	heldResponseTimeout = 50 * time.Second
 
-	// Per collector.
+	// Per collector. The DaemonSet has several for each pod it monitors, so
+	// these stay small.
 	heldResponsesMaxEntries = 1000
-	heldResponsesMaxBytes   = 10 * 1024 * 1024
+	heldResponsesMaxBytes   = 1024 * 1024
+
+	// What a header field costs beyond its text, as the HTTP/2 decoder counts it.
+	heldHeaderFieldOverhead = 32
 )
 
 // A response that arrived before its request did.
@@ -35,11 +39,11 @@ func (h heldResponse) size() int64 {
 	size := r.Body.Len()
 	for name, values := range r.Header {
 		for _, value := range values {
-			size += int64(len(name) + len(value))
+			size += int64(len(name) + len(value) + heldHeaderFieldOverhead)
 		}
 	}
 	for _, cookie := range r.Cookies {
-		size += int64(len(cookie.Raw))
+		size += int64(len(cookie.Raw) + heldHeaderFieldOverhead)
 	}
 	return size
 }
@@ -103,13 +107,17 @@ func (hs *heldResponses) remove(e *list.Element) heldResponse {
 }
 
 // answers reports whether a held response can belong to the request that
-// shares its key. Pipelined requests in packet capture can share one, and a
-// response that started before a request did answers an earlier request, which
-// may be one a filter removed. eBPF, which captures the TLS traffic, gives
-// every exchange its own key.
+// shares its key. Pipelined requests in packet capture can share one, so there
+// the response must have started while the request was still being sent, as an
+// early reply does. Otherwise it answers another request, which may be one a
+// filter removed. eBPF, which captures the TLS traffic, gives every exchange its
+// own key.
 func answers(response, request akinet.ParsedNetworkTraffic) bool {
-	return request.TransportSecurity == akinet.TransportSecurityTLS ||
-		!response.ObservationTime.Before(request.ObservationTime)
+	if request.TransportSecurity == akinet.TransportSecurityTLS {
+		return true
+	}
+	started := response.ObservationTime
+	return !started.Before(request.ObservationTime) && !started.After(request.FinalPacketTime)
 }
 
 // afterRequest moves an early response to start just after its request ended,
