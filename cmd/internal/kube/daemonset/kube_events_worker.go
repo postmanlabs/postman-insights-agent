@@ -349,7 +349,7 @@ func (d *Daemonset) handlePodModifyEvent(pod coreV1.Pod) {
 	}
 
 	// Check if the pods status is running
-	if pod.Status.Phase == coreV1.PodRunning && podArgs.PodTrafficMonitorState == PodPending {
+	if podReadyToConfigure(pod) && podArgs.PodTrafficMonitorState == PodPending {
 		printer.Debugf("Pod is running, starting api dump process, pod name: %s\n", podArgs.PodName)
 		err := d.inspectPodForEnvVars(pod, podArgs)
 		if err != nil {
@@ -391,6 +391,12 @@ func (d *Daemonset) handlePodModifyEvent(pod coreV1.Pod) {
 			return
 		}
 	}
+}
+
+// podReadyToConfigure reports whether every container has started, so that
+// none of their env vars is missed.
+func podReadyToConfigure(pod coreV1.Pod) bool {
+	return pod.Status.Phase == coreV1.PodRunning
 }
 
 // inspectPodForEnvVars reads the POSTMAN_INSIGHTS_* environment variables of

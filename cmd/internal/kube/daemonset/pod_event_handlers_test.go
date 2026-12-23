@@ -286,3 +286,48 @@ func TestReconcileMissingPodsAfterStartupKeepsCachedPod(t *testing.T) {
 	default:
 	}
 }
+
+func startingPodWithSidecarOnly() *coreV1.Pod {
+	return &coreV1.Pod{
+		ObjectMeta: metaV1.ObjectMeta{Namespace: "default", Name: "pod-a", UID: "pod-a-uid"},
+		Spec: coreV1.PodSpec{Containers: []coreV1.Container{
+			{Name: "app", Image: "example/app:latest"},
+			{Name: "istio-proxy", Image: "example/proxy:latest"},
+		}},
+		Status: coreV1.PodStatus{
+			Phase: coreV1.PodPending,
+			ContainerStatuses: []coreV1.ContainerStatus{
+				{Name: "app", State: coreV1.ContainerState{Waiting: &coreV1.ContainerStateWaiting{Reason: "CreateContainerConfigError"}}},
+				{Name: "istio-proxy", ContainerID: "containerd://sidecar", State: coreV1.ContainerState{Running: &coreV1.ContainerStateRunning{}}}},
+		},
+	}
+}
+
+func TestStartProcessInExistingPodsLeavesStartingPodToEvents(t *testing.T) {
+	pod := startingPodWithSidecarOnly()
+	env := newPodInformerTestEnv(t, pod)
+	d := testDaemonsetForInformer(env.informer)
+
+	require.NoError(t, d.StartProcessInExistingPods())
+	if _, ok := d.PodArgsByNameMap.Load(pod.UID); ok {
+		t.Fatal("a pod that is still starting was configured at startup")
+	}
+
+	require.NoError(t, d.registerPodEventHandlers(env.stopCh))
+	waitFor(t, func() bool {
+		args, err := d.getPodArgsFromMap(pod.UID)
+		return err == nil && args.PodTrafficMonitorState == PodPending
+	})
+}
+
+func TestCheckPodsHealthSkipsStartingPod(t *testing.T) {
+	pod := startingPodWithSidecarOnly()
+	env := newPodInformerTestEnv(t, pod)
+	d := testDaemonsetForInformer(env.informer)
+
+	d.checkPodsHealth()
+
+	if _, ok := d.PodArgsByNameMap.Load(pod.UID); ok {
+		t.Fatal("the health check configured a pod that is still starting")
+	}
+}

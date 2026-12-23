@@ -679,6 +679,11 @@ func (d *Daemonset) StartProcessInExistingPods() error {
 			printer.Debugf("Pod %s/%s passed discovery filter, service: %s\n", pod.Namespace, pod.Name, result.ServiceName)
 		}
 
+		if !podReadyToConfigure(pod) {
+			printer.Debugf("Pod %s/%s is not running yet (phase %s), configuring it when it is\n", pod.Namespace, pod.Name, pod.Status.Phase)
+			continue
+		}
+
 		// Empty pod_args object for PodPending state
 		args := NewPodArgs(pod.Name)
 		err := d.inspectPodForEnvVars(pod, args)
