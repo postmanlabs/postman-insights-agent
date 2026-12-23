@@ -45,6 +45,11 @@ func (d *Daemonset) checkPodsHealth() {
 			printer.Debugf("Pod %s/%s passed discovery filter, service: %s\n", pod.Namespace, pod.Name, result.ServiceName)
 		}
 
+		if !podReadyToConfigure(pod) {
+			printer.Debugf("Pod %s/%s is not running yet (phase %s), configuring it when it is\n", pod.Namespace, pod.Name, pod.Status.Phase)
+			continue
+		}
+
 		args := NewPodArgs(pod.Name)
 		err := d.inspectPodForEnvVars(pod, args)
 		if err != nil {

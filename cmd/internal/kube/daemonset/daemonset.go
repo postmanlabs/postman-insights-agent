@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -655,6 +656,7 @@ func (d *Daemonset) StartProcessInExistingPods() error {
 	if err != nil {
 		return errors.Wrap(err, "failed to filter pods by container image")
 	}
+	podsWithoutAgentSidecar = slices.DeleteFunc(podsWithoutAgentSidecar, podHasFinished)
 
 	// Discovery is observed after the sidecar filter, matching
 	// handlePodAddEvent: a pod carrying the agent sidecar belongs to that
@@ -677,6 +679,11 @@ func (d *Daemonset) StartProcessInExistingPods() error {
 			}
 			d.observeCoverage(pod, CoverageDiscoveryFilterPassed, "passed_filters", result.ServiceName)
 			printer.Debugf("Pod %s/%s passed discovery filter, service: %s\n", pod.Namespace, pod.Name, result.ServiceName)
+		}
+
+		if !podReadyToConfigure(pod) {
+			printer.Debugf("Pod %s/%s is not running yet (phase %s), configuring it when it is\n", pod.Namespace, pod.Name, pod.Status.Phase)
+			continue
 		}
 
 		// Empty pod_args object for PodPending state
