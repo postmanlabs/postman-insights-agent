@@ -110,6 +110,7 @@ func LogCaptureDiagnostics(clientID, podName, serviceID string, stats *capturest
 			"req_rejected=%d req_never=%d req_no_stream=%d req_no_tracker=%d] "+
 			"unmatched_stream_idx[pruned=%d cap_evicted=%d] "+
 			"rl_keys[cap_evicted=%d] "+
+			"held_resp[cap_evicted=%d] "+
 			"neg_latency[sub_ms=%d sub_s=%d over_s=%d] "+
 			"pnt[drop=%d]%s\n",
 
@@ -218,6 +219,9 @@ func LogCaptureDiagnostics(clientID, podName, serviceID string, stats *capturest
 		// Nonzero means resp_no_request_why[rate_limited=...] undercounts by
 		// this much, with those responses landing in a weaker reason.
 		snap.RateLimitedRequestKeysCapacityEvicted,
+
+		// Early responses there was no room to hold, so their exchanges are lost.
+		snap.HeldResponsesCapacityEvicted,
 
 		// Negative processing latency, bucketed by size. Small values can be
 		// genuine (a server answering before the request body finished); large

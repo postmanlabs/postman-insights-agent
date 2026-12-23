@@ -63,14 +63,15 @@ func newHeldResponses() *heldResponses {
 	}
 }
 
-// add holds a copy of h and returns the responses given up to make room for it, which
-// include h itself if it is too large to hold at all.
-func (hs *heldResponses) add(h heldResponse) (evicted []heldResponse) {
+// add holds a copy of h. It returns the response already held under the same
+// key, and those given up to stay within the limits, which include h itself if
+// it is too large to hold at all.
+func (hs *heldResponses) add(h heldResponse) (replaced, crowdedOut []heldResponse) {
 	if old, ok := hs.take(h.key); ok {
-		evicted = append(evicted, old)
+		replaced = append(replaced, old)
 	}
 	if h.size() > heldResponsesMaxBytes {
-		return append(evicted, h)
+		return replaced, append(crowdedOut, h)
 	}
 
 	h.pnt.Content = detachResponse(h.pnt.Content.(akinet.HTTPResponse))
@@ -78,9 +79,9 @@ func (hs *heldResponses) add(h heldResponse) (evicted []heldResponse) {
 	hs.bytes += h.size()
 
 	for hs.order.Len() > heldResponsesMaxEntries || hs.bytes > heldResponsesMaxBytes {
-		evicted = append(evicted, hs.remove(hs.order.Front()))
+		crowdedOut = append(crowdedOut, hs.remove(hs.order.Front()))
 	}
-	return evicted
+	return replaced, crowdedOut
 }
 
 func (hs *heldResponses) take(key requestKey) (heldResponse, bool) {
@@ -104,20 +105,6 @@ func (hs *heldResponses) remove(e *list.Element) heldResponse {
 	delete(hs.byKey, h.key)
 	hs.bytes -= h.size()
 	return h
-}
-
-// answers reports whether a held response can belong to the request that
-// shares its key. Pipelined requests in packet capture can share one, so there
-// the response must have started while the request was still being sent, as an
-// early reply does. Otherwise it answers another request, which may be one a
-// filter removed. eBPF, which captures the TLS traffic, gives every exchange its
-// own key.
-func answers(response, request akinet.ParsedNetworkTraffic) bool {
-	if request.TransportSecurity == akinet.TransportSecurityTLS {
-		return true
-	}
-	started := response.ObservationTime
-	return !started.Before(request.ObservationTime) && !started.After(request.FinalPacketTime)
 }
 
 // afterRequest moves an early response to start just after its request ended,

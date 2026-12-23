@@ -62,6 +62,7 @@ func (a *apidump) reportSourceFunnel(source string, currentStats, previousStats 
 	// Qualifies the rate_limited slice of the unmatched-response partition
 	// below: nonzero means that reason undercounts by this much.
 	a.reportTelemetryCount(source+"_rate_limited_request_keys_capacity_evicted", counterDelta(currentStats.RateLimitedRequestKeysCapacityEvicted, previousStats.RateLimitedRequestKeysCapacityEvicted))
+	a.reportTelemetryCount(source+"_held_response_capacity_evicted", counterDelta(currentStats.HeldResponsesCapacityEvicted, previousStats.HeldResponsesCapacityEvicted))
 	a.reportTelemetryCount(source+"_request_dropped_agent_traffic", counterDelta(currentStats.RequestsDroppedAgentTraffic, previousStats.RequestsDroppedAgentTraffic))
 	a.reportTelemetryCount(source+"_response_dropped_agent_traffic", counterDelta(currentStats.ResponsesDroppedAgentTraffic, previousStats.ResponsesDroppedAgentTraffic))
 	a.reportTelemetryCount(source+"_request_dropped_nginx_traffic", counterDelta(currentStats.RequestsDroppedNginxTraffic, previousStats.RequestsDroppedNginxTraffic))

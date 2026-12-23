@@ -41,31 +41,29 @@ func newHoldingCollector(t *testing.T, witnessesPerMinute float64) (*rateLimitCo
 	return c, next, stats
 }
 
+// captured wraps a message as eBPF delivers it.
+func captured(content akinet.ParsedNetworkContent) akinet.ParsedNetworkTraffic {
+	return akinet.ParsedNetworkTraffic{Content: content, TransportSecurity: akinet.TransportSecurityTLS}
+}
+
 func request(streamID uuid.UUID, seq int) akinet.ParsedNetworkTraffic {
-	return akinet.ParsedNetworkTraffic{Content: akinet.HTTPRequest{StreamID: streamID, Seq: seq}}
+	return captured(akinet.HTTPRequest{StreamID: streamID, Seq: seq})
 }
 
 func response(streamID uuid.UUID, seq int, body []byte) akinet.ParsedNetworkTraffic {
-	return akinet.ParsedNetworkTraffic{Content: akinet.HTTPResponse{StreamID: streamID, Seq: seq, Body: memview.New(body)}}
+	return captured(akinet.HTTPResponse{StreamID: streamID, Seq: seq, Body: memview.New(body)})
 }
 
 func TestRateLimit_HeldResponseFollowsItsRequest(t *testing.T) {
 	c, next, stats := newHoldingCollector(t, 1000)
 	streamID := uuid.New()
 
-	// Sent while the request body was still on its way.
-	start := time.Now()
 	body := []byte("early")
-	early := response(streamID, 1, body)
-	early.ObservationTime = start.Add(time.Millisecond)
-	require.NoError(t, c.Process(early))
+	require.NoError(t, c.Process(response(streamID, 1, body)))
 	assert.Empty(t, next.messages)
 	copy(body, "reuse")
 
-	upload := request(streamID, 1)
-	upload.ObservationTime = start
-	upload.FinalPacketTime = start.Add(2 * time.Millisecond)
-	require.NoError(t, c.Process(upload))
+	require.NoError(t, c.Process(request(streamID, 1)))
 	require.Len(t, next.messages, 2)
 	assert.IsType(t, akinet.HTTPRequest{}, next.messages[0])
 	held := next.messages[1].(akinet.HTTPResponse)
@@ -122,30 +120,40 @@ func TestRateLimit_DoesNotHoldInterimResponses(t *testing.T) {
 	assert.EqualValues(t, 1, stats.Snapshot().ResponsesDroppedNoMatchingRequest)
 
 	upgrade := uuid.New()
-	switching := akinet.ParsedNetworkTraffic{Content: akinet.HTTPResponse{StreamID: upgrade, Seq: 1, StatusCode: http.StatusSwitchingProtocols}}
+	switching := captured(akinet.HTTPResponse{StreamID: upgrade, Seq: 1, StatusCode: http.StatusSwitchingProtocols})
 	require.NoError(t, c.Process(switching))
 	require.NoError(t, c.Process(request(upgrade, 1)))
 	assert.Len(t, next.messages, 3)
 }
 
-// In packet capture, pipelined requests can share a key. A response that
-// started before a request did must not be passed on as its answer.
-func TestRateLimit_DropsHeldResponseThatStartedBeforeTheRequest(t *testing.T) {
+// In packet capture, pipelined requests can share a key, so a response held for
+// one could be passed on as the answer to another.
+func TestRateLimit_DoesNotHoldPacketCaptureResponses(t *testing.T) {
 	c, next, stats := newHoldingCollector(t, 1000)
 	streamID := uuid.New()
-	start := time.Now()
 
 	early := response(streamID, 1, []byte("secret"))
-	early.ObservationTime = start
+	early.TransportSecurity = akinet.TransportSecurityPlaintext
 	later := request(streamID, 1)
-	later.ObservationTime = start.Add(time.Millisecond)
+	later.TransportSecurity = akinet.TransportSecurityPlaintext
 	require.NoError(t, c.Process(early))
+	assert.EqualValues(t, 1, stats.Snapshot().ResponsesDroppedNoMatchingRequest)
 	require.NoError(t, c.Process(later))
 
 	require.Len(t, next.messages, 1)
 	assert.IsType(t, akinet.HTTPRequest{}, next.messages[0])
-	assert.EqualValues(t, 1, stats.Snapshot().ResponsesDroppedNoMatchingRequest)
-	assert.Len(t, c.RequestArrivalTimes, 1)
+}
+
+func TestRateLimit_CountsResponsesThereIsNoRoomToHold(t *testing.T) {
+	c, _, stats := newHoldingCollector(t, 1000)
+	streamID := uuid.New()
+
+	require.NoError(t, c.Process(response(streamID, 1, nil)))
+	require.NoError(t, c.Process(response(streamID, 1, nil)))
+	assert.Zero(t, stats.Snapshot().HeldResponsesCapacityEvicted)
+
+	require.NoError(t, c.Process(response(uuid.New(), 1, make([]byte, heldResponsesMaxBytes+1))))
+	assert.EqualValues(t, 1, stats.Snapshot().HeldResponsesCapacityEvicted)
 }
 
 func TestHeldResponses_CountHeaders(t *testing.T) {
@@ -155,40 +163,15 @@ func TestHeldResponses_CountHeaders(t *testing.T) {
 			Header: http.Header{"X": {string(make([]byte, heldResponsesMaxBytes))}},
 		}},
 	}
-	assert.Len(t, newHeldResponses().add(large), 1)
+	_, crowdedOut := newHeldResponses().add(large)
+	assert.Len(t, crowdedOut, 1)
 
 	// Each field costs memory even when it has no text.
 	large.pnt.Content = akinet.HTTPResponse{
 		Header: http.Header{"X": make([]string, heldResponsesMaxBytes/32)},
 	}
-	assert.Len(t, newHeldResponses().add(large), 1)
-}
-
-// If capture loses packets, two pipelined requests can be delivered after the
-// response to the first one. The excluded first request is filtered, and the
-// second must not pick up that response.
-func TestRateLimit_DropsHeldResponseThatStartedAfterTheRequestEnded(t *testing.T) {
-	c, next, stats := newHoldingCollector(t, 1000)
-	filtered := NewHTTPPathFilterCollector([]*regexp.Regexp{regexp.MustCompile("/private")}, c, stats)
-	streamID := uuid.New()
-	start := time.Now()
-	pipelined := func(path string, sent time.Time) akinet.ParsedNetworkTraffic {
-		return akinet.ParsedNetworkTraffic{
-			Content:         akinet.HTTPRequest{StreamID: streamID, Seq: 1, URL: &url.URL{Path: path}},
-			ObservationTime: sent,
-			FinalPacketTime: sent,
-		}
-	}
-
-	reply := response(streamID, 1, []byte("secret"))
-	reply.ObservationTime = start.Add(2 * time.Millisecond)
-	require.NoError(t, filtered.Process(reply))
-	require.NoError(t, filtered.Process(pipelined("/private", start)))
-	require.NoError(t, filtered.Process(pipelined("/public", start.Add(time.Millisecond))))
-
-	require.Len(t, next.messages, 1)
-	assert.IsType(t, akinet.HTTPRequest{}, next.messages[0])
-	assert.EqualValues(t, 1, stats.Snapshot().ResponsesDroppedNoMatchingRequest)
+	_, crowdedOut = newHeldResponses().add(large)
+	assert.Len(t, crowdedOut, 1)
 }
 
 // An excluded request never reaches the rate limiter, so nothing of its early
@@ -199,9 +182,9 @@ func TestRateLimit_DropsEarlyResponseOfExcludedRequest(t *testing.T) {
 	streamID := uuid.New()
 
 	require.NoError(t, filtered.Process(response(streamID, 1, []byte("secret"))))
-	require.NoError(t, filtered.Process(akinet.ParsedNetworkTraffic{Content: akinet.HTTPRequest{
+	require.NoError(t, filtered.Process(captured(akinet.HTTPRequest{
 		StreamID: streamID, Seq: 1, URL: &url.URL{Path: "/private"},
-	}}))
+	})))
 	require.NoError(t, filtered.Close())
 
 	assert.Empty(t, next.messages)
@@ -215,25 +198,31 @@ func TestHeldResponses_Bounds(t *testing.T) {
 			pnt: response(uuid.Nil, seq, make([]byte, size)),
 		}
 	}
-	seqs := func(evicted []heldResponse) (result []int) {
-		for _, h := range evicted {
+	seqs := func(responses []heldResponse) (result []int) {
+		for _, h := range responses {
 			result = append(result, h.key.SequenceNumber)
 		}
 		return result
 	}
+	assertAdd := func(hs *heldResponses, h heldResponse, wantReplaced, wantCrowdedOut []int) {
+		t.Helper()
+		replaced, crowdedOut := hs.add(h)
+		assert.Equal(t, wantReplaced, seqs(replaced))
+		assert.Equal(t, wantCrowdedOut, seqs(crowdedOut))
+	}
 
 	hs := newHeldResponses()
 	for i := 0; i < heldResponsesMaxEntries; i++ {
-		require.Empty(t, hs.add(held(i, 0)))
+		assertAdd(hs, held(i, 0), nil, nil)
 	}
-	assert.Equal(t, []int{0}, seqs(hs.add(held(heldResponsesMaxEntries, 0))))
+	assertAdd(hs, held(heldResponsesMaxEntries, 0), nil, []int{0})
 
 	hs = newHeldResponses()
-	require.Empty(t, hs.add(held(1, heldResponsesMaxBytes/2)))
-	require.Empty(t, hs.add(held(2, heldResponsesMaxBytes/2)))
-	assert.Equal(t, []int{1}, seqs(hs.add(held(3, 1))))
-	assert.Equal(t, []int{4}, seqs(hs.add(held(4, heldResponsesMaxBytes+1))))
-	assert.Equal(t, []int{2}, seqs(hs.add(held(2, 1))))
+	assertAdd(hs, held(1, heldResponsesMaxBytes/2), nil, nil)
+	assertAdd(hs, held(2, heldResponsesMaxBytes/2), nil, nil)
+	assertAdd(hs, held(3, 1), nil, []int{1})
+	assertAdd(hs, held(4, heldResponsesMaxBytes+1), nil, []int{4})
+	assertAdd(hs, held(2, 1), []int{2}, nil)
 	assert.EqualValues(t, 2, hs.bytes)
 }
 

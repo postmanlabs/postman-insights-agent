@@ -83,7 +83,10 @@ type Stats struct {
 	// much, with those responses attributed to a weaker reason instead -- it
 	// qualifies that partition the same way ConnectionContextCapacityEvicted
 	// qualifies ResponseFirst.
-	RateLimitedRequestKeysCapacityEvicted                      uint64
+	RateLimitedRequestKeysCapacityEvicted uint64
+	// Early responses dropped before their request arrived because holding them
+	// would exceed the collector's limits.
+	HeldResponsesCapacityEvicted                               uint64
 	RequestsDroppedAgentTraffic                                uint64
 	ResponsesDroppedAgentTraffic                               uint64
 	RequestsDroppedNginxTraffic                                uint64
@@ -339,6 +342,12 @@ func (s *Stats) IncrRequestsRateLimited() {
 func (s *Stats) IncrRateLimitedRequestKeysCapacityEvicted() {
 	if s != nil {
 		atomic.AddUint64(&s.RateLimitedRequestKeysCapacityEvicted, 1)
+	}
+}
+
+func (s *Stats) IncrHeldResponsesCapacityEvicted() {
+	if s != nil {
+		atomic.AddUint64(&s.HeldResponsesCapacityEvicted, 1)
 	}
 }
 
@@ -635,6 +644,7 @@ type Snapshot struct {
 	ResponsesDroppedNoMatchingRequest                                                              uint64
 	RequestsRateLimited, RequestKeysExpired                                                        uint64
 	RateLimitedRequestKeysCapacityEvicted                                                          uint64
+	HeldResponsesCapacityEvicted                                                                   uint64
 	RequestsDroppedAgentTraffic, ResponsesDroppedAgentTraffic                                      uint64
 	RequestsDroppedNginxTraffic, ResponsesDroppedNginxTraffic                                      uint64
 	ResponsesDroppedNoMatchingRequestRateLimited, ResponsesDroppedNoMatchingRequestExpired         uint64
@@ -694,6 +704,7 @@ func (s *Stats) Snapshot() Snapshot {
 		RequestsRateLimited:                                        atomic.LoadUint64(&s.RequestsRateLimited),
 		RequestKeysExpired:                                         atomic.LoadUint64(&s.RequestKeysExpired),
 		RateLimitedRequestKeysCapacityEvicted:                      atomic.LoadUint64(&s.RateLimitedRequestKeysCapacityEvicted),
+		HeldResponsesCapacityEvicted:                               atomic.LoadUint64(&s.HeldResponsesCapacityEvicted),
 		RequestsDroppedAgentTraffic:                                atomic.LoadUint64(&s.RequestsDroppedAgentTraffic),
 		ResponsesDroppedAgentTraffic:                               atomic.LoadUint64(&s.ResponsesDroppedAgentTraffic),
 		RequestsDroppedNginxTraffic:                                atomic.LoadUint64(&s.RequestsDroppedNginxTraffic),

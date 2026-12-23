@@ -338,13 +338,9 @@ func (r *rateLimitCollector) Process(pnt akinet.ParsedNetworkTraffic) error {
 			// this entry instantly prunable and silently restore the
 			// misattribution it exists to prevent.
 			r.SeenRequestStreams[key.StreamID] = time.Now()
-			held, ok := r.heldResponses.take(key)
-			if ok && answers(held.pnt, pnt) {
+			if held, ok := r.heldResponses.take(key); ok {
 				r.NextCollector.Process(afterRequest(held.pnt, pnt))
 			} else {
-				if ok {
-					r.dropResponse(held)
-				}
 				r.trackRequest(key, pnt.ObservationTime)
 			}
 		} else {
@@ -449,8 +445,8 @@ func (r *rateLimitCollector) expireRequests(threshold time.Time) {
 }
 
 // handleUnmatchedResponse drops a response whose request we know we rejected or
-// gave up on, and holds any other final response in case its request is still
-// to come.
+// gave up on. It holds any other final response captured by eBPF, in case its
+// request is still to come.
 func (r *rateLimitCollector) handleUnmatchedResponse(pnt akinet.ParsedNetworkTraffic, key requestKey) {
 	h := heldResponse{key: key, pnt: pnt, heldAt: time.Now()}
 
@@ -479,8 +475,21 @@ func (r *rateLimitCollector) handleUnmatchedResponse(pnt akinet.ParsedNetworkTra
 		return
 	}
 
-	for _, evicted := range r.heldResponses.add(h) {
-		r.dropResponse(evicted)
+	// Only eBPF, which captures the TLS traffic, gives every exchange its own
+	// key. Pipelined requests in packet capture can share one, so a response held
+	// there could be passed on as the answer to another request.
+	if pnt.TransportSecurity != akinet.TransportSecurityTLS {
+		r.dropResponse(h)
+		return
+	}
+
+	replaced, crowdedOut := r.heldResponses.add(h)
+	for _, old := range replaced {
+		r.dropResponse(old)
+	}
+	for _, old := range crowdedOut {
+		r.stats.IncrHeldResponsesCapacityEvicted()
+		r.dropResponse(old)
 	}
 }
 
