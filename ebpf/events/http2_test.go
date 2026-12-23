@@ -1449,16 +1449,26 @@ func TestH2_MessageTimes(t *testing.T) {
 	headers := func(endStream bool, name, value string) []byte {
 		return buildHeadersFrame(t, 1, endStream, []hpack.HeaderField{{Name: name, Value: value}})
 	}
+	noContent := headers(true, ":status", "204")
+	settings := rawFrame(h2FrameSettings, 0, 0, make([]byte, 6))
 	for name, tc := range map[string]struct {
-		frames     [][]byte // one every 10s, from 10s
+		reads      [][]byte // one every 10s, from 10s
 		start, end int64    // seconds
 	}{
+		"headers split across reads": {
+			reads: [][]byte{noContent[:4], noContent[4:]},
+			start: 10, end: 20,
+		},
+		"headers after a split frame": {
+			reads: [][]byte{settings[:4], append(settings[4:len(settings):len(settings)], noContent...)},
+			start: 20, end: 20,
+		},
 		"ending on headers": {
-			frames: [][]byte{headers(true, ":status", "204")},
-			start:  10, end: 10,
+			reads: [][]byte{headers(true, ":status", "204")},
+			start: 10, end: 10,
 		},
 		"body in several frames": {
-			frames: [][]byte{
+			reads: [][]byte{
 				headers(false, ":status", "200"),
 				buildDataFrame(1, false, []byte("foo")),
 				buildDataFrame(1, true, []byte("bar")),
@@ -1466,7 +1476,7 @@ func TestH2_MessageTimes(t *testing.T) {
 			start: 10, end: 30,
 		},
 		"trailers": {
-			frames: [][]byte{
+			reads: [][]byte{
 				headers(false, ":status", "200"),
 				buildDataFrame(1, false, []byte("foo")),
 				headers(true, "grpc-status", "0"),
@@ -1474,7 +1484,7 @@ func TestH2_MessageTimes(t *testing.T) {
 			start: 10, end: 30,
 		},
 		"after an interim response": {
-			frames: [][]byte{
+			reads: [][]byte{
 				headers(false, ":status", "100"),
 				headers(false, ":status", "200"),
 				buildDataFrame(1, true, []byte("foo")),
@@ -1485,8 +1495,8 @@ func TestH2_MessageTimes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newTestH2State()
 			var out []akinet.ParsedNetworkTraffic
-			for i, frame := range tc.frames {
-				out = append(out, s.feed(frame, time.Unix(int64(10*(i+1)), 0), "iface-1")...)
+			for i, read := range tc.reads {
+				out = append(out, s.feed(read, time.Unix(int64(10*(i+1)), 0), "iface-1")...)
 			}
 			if len(out) != 1 {
 				t.Fatalf("got %d messages, want 1", len(out))
