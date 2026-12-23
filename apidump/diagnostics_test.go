@@ -12,6 +12,7 @@ import (
 )
 
 func TestLogCaptureDiagnostics_ReportsHTTPSCountersOnTheirOwnLine(t *testing.T) {
+	t.Setenv(captureDiagnosticsEnvVar, "true")
 	var logs bytes.Buffer
 	prev := printer.Stderr
 	printer.Stderr = printer.NewP(&logs)

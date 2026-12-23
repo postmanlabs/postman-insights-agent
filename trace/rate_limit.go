@@ -352,7 +352,8 @@ func (r *rateLimitCollector) Process(pnt akinet.ParsedNetworkTraffic) error {
 			// (active_request_stream, request_seen_same_stream, or
 			// response_first) instead of the exact rate_limited one, so
 			// response_dropped_no_matching_request_rate_limited undercounts by
-			// however much this counter reports.
+			// however much this counter reports. Over TLS, that response also
+			// takes room among the held responses until it is dropped.
 			if held, ok := r.heldResponses.take(key); ok {
 				held.countReason = r.stats.IncrResponsesDroppedNoMatchingRequestRateLimited
 				r.dropResponse(held)
@@ -475,9 +476,10 @@ func (r *rateLimitCollector) handleUnmatchedResponse(pnt akinet.ParsedNetworkTra
 		return
 	}
 
-	// Only eBPF, which captures the TLS traffic, gives every exchange its own
-	// key. Pipelined requests in packet capture can share one, so a response held
-	// there could be passed on as the answer to another request.
+	// Only eBPF, which captures the TLS traffic, pairs by order, so its keys go
+	// wrong only when a message is lost. Pipelined requests in packet capture can
+	// share a key, so a response held there could be passed on as the answer to
+	// another request.
 	if pnt.TransportSecurity != akinet.TransportSecurityTLS {
 		r.dropResponse(h)
 		return
