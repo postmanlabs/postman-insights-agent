@@ -110,26 +110,27 @@ func init() {
 		"Labels that exclude pods from capture (key=value pairs).",
 	)
 	// HTTPS capture flags - require the agent pod to have hostPID:true,
-	// CAP_BPF + CAP_PERFMON, and read-only /host/proc and /sys/kernel/debug
-	// volume mounts.
+	// CAP_BPF + CAP_PERFMON (on top of the CAP_SYS_ADMIN and CAP_SYS_PTRACE
+	// every DaemonSet needs), CAP_SETUID + CAP_SETGID for Java attach, and
+	// read-only /host/proc and /sys/kernel/debug volume mounts.
 	// See "Permissions" in docs/https-capture-design.md for the required pod spec.
 	runCmd.PersistentFlags().BoolVar(
 		&enableHTTPSCapture,
 		"enable-https-capture",
 		false,
-		"Capture HTTPS traffic using eBPF uprobes on libssl (requires hostPID:true, CAP_BPF + CAP_PERFMON).",
+		"Capture HTTPS traffic with eBPF, from OpenSSL and Java. The DaemonSet needs extra capabilities and mounts.",
 	)
 	runCmd.PersistentFlags().Uint32Var(
 		&httpsRateCapPerSec,
 		"https-rate-cap-per-sec",
 		0,
-		"Per-PID eBPF event rate cap (events/sec). 0 = unlimited.",
+		"Maximum HTTPS capture events per second per process (0 = no limit).",
 	)
 	runCmd.PersistentFlags().Uint32Var(
 		&httpsBodySizeCap,
 		"https-body-size-cap",
 		0,
-		"Maximum bytes captured per HTTPS payload (0 = default 16384).",
+		"Maximum plaintext bytes captured per TLS read or write, at most 16384 (0 = default 4096).",
 	)
 	runCmd.PersistentFlags().BoolVar(
 		&httpsNoThermostat,
@@ -141,15 +142,13 @@ func init() {
 		&httpsLibraries,
 		"https-libraries",
 		slices.Clone(ebpf.DefaultLibraries),
-		"TLS libraries to capture HTTPS traffic from: openssl, java (preview). Without java, the Java agent "+
-			"in running JVMs of monitored pods goes dormant.",
+		"TLS libraries to capture HTTPS from: openssl, java.",
 	)
 	runCmd.PersistentFlags().Uint16Var(
 		&httpsCBPFExcludePort,
 		"https-cbpf-exclude-port",
 		443,
-		"TCP port whose packets are removed from the cBPF filter when --enable-https-capture is set. "+
-			"Avoids double-counting TLS handshake bytes already captured via eBPF. 0 disables exclusion.",
+		"TCP port that packet capture skips while HTTPS capture runs, so TLS traffic is not counted twice (0 = skip none).",
 	)
 
 	Cmd.AddCommand(runCmd)

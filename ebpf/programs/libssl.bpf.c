@@ -16,7 +16,7 @@
 //     └─► stash (buf, ssl) in active_ssl_read_args[pid_tid]
 //
 //   uretprobe SSL_read(int ret)              ret = bytes decrypted (or <0)
-//     └─► look up args, read min(ret, MAX_EVENT_PAYLOAD) bytes from buf,
+//     └─► look up args, read min(ret, max_capture_bytes) bytes from buf,
 //         emit ssl_event{direction=INGRESS} into ringbuf
 //
 //   Symmetric for SSL_write / SSL_read_ex / SSL_write_ex.
@@ -85,9 +85,9 @@ struct {
     __type(value, struct ssl_args_t);
 } active_ssl_write_args SEC(".maps");
 
-// PID allowlist. Userspace populates this with target PIDs (discovered
-// containers in target namespaces). An empty map means "trace everyone",
-// useful for the spike; production builds will require explicit allow.
+// PID allowlist, consulted only when enforce_pid_allowlist is 1. Nothing
+// fills it today and every caller loads with enforce_pid_allowlist 0: the
+// uprobes are attached per PID, which decides what is traced.
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 16384);
@@ -192,7 +192,7 @@ static __always_inline int rate_take(__u32 tgid) {
 }
 
 // Set from userspace at load time. Lives in .rodata (read-only after load).
-// 0 = trace all PIDs (spike); 1 = only trace PIDs in target_pids.
+// 0 = trace every PID the uprobes are attached to; 1 = only PIDs in target_pids.
 volatile const __u32 enforce_pid_allowlist = 0;
 
 // -----------------------------------------------------------------------------

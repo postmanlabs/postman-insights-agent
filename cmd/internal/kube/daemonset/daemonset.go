@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,7 +48,7 @@ type DaemonsetArgs struct {
 	// pipeline alongside the pcap pipeline, scoped to the pod's namespace.
 	EnableHTTPSCapture   bool
 	HTTPSRateCapPerSec   uint32 // 0 = unlimited
-	HTTPSBodySizeCap     uint32 // 0 = default (16384 bytes)
+	HTTPSBodySizeCap     uint32 // 0 = default (4096 bytes, NodeCollectorConfig)
 	HTTPSCBPFExcludePort uint16 // 0 = no cBPF port exclusion; kube run defaults to 443
 	HTTPSNoThermostat    bool
 	// HTTPSLibraries are the TLS libraries to capture, at least one when
@@ -655,6 +656,7 @@ func (d *Daemonset) StartProcessInExistingPods() error {
 	if err != nil {
 		return errors.Wrap(err, "failed to filter pods by container image")
 	}
+	podsWithoutAgentSidecar = slices.DeleteFunc(podsWithoutAgentSidecar, podHasFinished)
 
 	// Discovery is observed after the sidecar filter, matching
 	// handlePodAddEvent: a pod carrying the agent sidecar belongs to that
@@ -677,6 +679,11 @@ func (d *Daemonset) StartProcessInExistingPods() error {
 			}
 			d.observeCoverage(pod, CoverageDiscoveryFilterPassed, "passed_filters", result.ServiceName)
 			printer.Debugf("Pod %s/%s passed discovery filter, service: %s\n", pod.Namespace, pod.Name, result.ServiceName)
+		}
+
+		if !podReadyToConfigure(pod) {
+			printer.Debugf("Pod %s/%s is not running yet (phase %s), configuring it when it is\n", pod.Namespace, pod.Name, pod.Status.Phase)
+			continue
 		}
 
 		// Empty pod_args object for PodPending state

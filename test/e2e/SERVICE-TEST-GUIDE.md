@@ -59,7 +59,7 @@ On any other cluster they build nothing: push the images yourself, to a registry
 
 ```bash
 ./test/e2e/deploy-java-service.sh    # Spring Boot and Netty, -javaagent and attach
-./test/e2e/deploy-node-service.sh    # Node.js on the shared libssl (--static: its own BoringSSL)
+./test/e2e/deploy-node-service.sh    # Node.js on the shared libssl (--static: its own OpenSSL)
 ./test/e2e/deploy-dotnet-service.sh  # ASP.NET Core; run after deploy-node-service.sh to check its outbound calls too
 
 # Reuse the images already loaded into kind

@@ -89,7 +89,7 @@ spec:
             add:
               - NET_RAW      # classic-BPF (HTTP) capture
               - SYS_PTRACE   # pod / process discovery
-              - SYS_ADMIN    # CRI + netns access; broad-kernel eBPF fallback
+              - SYS_ADMIN    # enter pods' network namespaces (pcap, listening ports)
               - BPF          # load eBPF programs (Linux 5.8+)
               - PERFMON      # attach uprobes / perf events (Linux 5.8+)
               - SETUID       # Java: run the JVM attach helper as each JVM's user

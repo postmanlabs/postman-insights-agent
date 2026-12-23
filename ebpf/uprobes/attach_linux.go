@@ -163,7 +163,7 @@ func (m *Manager) attachProbesLocked(exe *link.Executable, opts *link.UprobeOpti
 		{"SSL_write_ex", wxEnt, wxExt},
 	}
 	if static {
-		// Node's static BoringSSL build also exposes internal entrypoints.
+		// Node's static OpenSSL build also exposes internal entrypoints.
 		pairs = append(pairs,
 			probePair{"ssl_read", rEnt, rExt},
 			probePair{"ssl_write", wEnt, wExt},

@@ -31,8 +31,48 @@ type linuxOps struct {
 	helperPath string
 }
 
+// platformOps fails when the agent cannot run the helper as a JVM's user.
+// That needs CAP_SETGID for every JVM (the helper's supplementary groups are
+// always set) and CAP_SETUID for a JVM of another user. The agent is given
+// both, so it asks for both: without them attaches would fail and be retried,
+// so the caller turns attach off once instead.
 func platformOps(helperPath string) (attachOps, error) {
+	if missing := missingSetIDCaps(); len(missing) > 0 {
+		return nil, fmt.Errorf("the agent lacks %s, needed to run the attach helper as each JVM's user",
+			strings.Join(missing, " and "))
+	}
 	return linuxOps{helperPath: helperPath}, nil
+}
+
+// missingSetIDCaps returns the names of CAP_SETUID and CAP_SETGID when they
+// are not in the agent's effective set. It returns none when the set cannot
+// be read, so that attach is tried as before. A variable for tests.
+var missingSetIDCaps = func() []string {
+	eff, err := effectiveCaps()
+	if err != nil {
+		return nil
+	}
+	var missing []string
+	for _, c := range []struct {
+		bit  uint
+		name string
+	}{{unix.CAP_SETUID, "CAP_SETUID"}, {unix.CAP_SETGID, "CAP_SETGID"}} {
+		if eff&(1<<c.bit) == 0 {
+			missing = append(missing, c.name)
+		}
+	}
+	return missing
+}
+
+// effectiveCaps returns the agent's effective capability set. A variable for
+// tests.
+var effectiveCaps = func() (uint64, error) {
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&hdr, &data[0]); err != nil {
+		return 0, err
+	}
+	return uint64(data[0].Effective) | uint64(data[1].Effective)<<32, nil
 }
 
 func (o linuxOps) alive(p *Process) bool { return Alive(p) }

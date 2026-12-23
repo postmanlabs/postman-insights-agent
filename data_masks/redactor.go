@@ -154,13 +154,15 @@ func (o *Redactor) ZeroAllPrimitives(m *pb.Method) {
 // Determines whether fields with the given name should be redacted. Caller must
 // hold at least a read lock on muUserConfig.
 func (o *Redactor) redactFieldsNamed(fieldName string) bool {
+	forms := newFieldNameForms(fieldName)
+
 	// Determine whether to redact based on default rules.
-	if o.SensitiveDataKeys.Contains(normalizeFieldName(fieldName)) {
+	if forms.matchesAny(o.SensitiveDataKeys) || forms.containsSensitiveSubstring() {
 		return true
 	}
 
 	// Determine whether to redact based on user settings.
-	if o.userConfig.redactFieldsNamed(fieldName) {
+	if o.userConfig.redactFieldsNamed(fieldName, forms) {
 		return true
 	}
 
