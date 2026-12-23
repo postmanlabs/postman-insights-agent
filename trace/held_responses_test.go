@@ -1,6 +1,7 @@
 package trace
 
 import (
+	"net/http"
 	"net/url"
 	"regexp"
 	"testing"
@@ -101,6 +102,55 @@ func TestRateLimit_GivesUpOnHeldResponses(t *testing.T) {
 	assert.True(t, next.closed)
 }
 
+func TestRateLimit_DoesNotHoldInterimResponses(t *testing.T) {
+	c, next, stats := newHoldingCollector(t, 1000)
+	streamID := uuid.New()
+
+	interim := response(streamID, 1, nil)
+	interim.Content = akinet.HTTPResponse{StreamID: streamID, Seq: 1, StatusCode: http.StatusContinue}
+	require.NoError(t, c.Process(interim))
+	require.NoError(t, c.Process(request(streamID, 1)))
+
+	assert.Len(t, next.messages, 1)
+	assert.EqualValues(t, 1, stats.Snapshot().ResponsesDroppedNoMatchingRequest)
+
+	upgrade := uuid.New()
+	switching := akinet.ParsedNetworkTraffic{Content: akinet.HTTPResponse{StreamID: upgrade, Seq: 1, StatusCode: http.StatusSwitchingProtocols}}
+	require.NoError(t, c.Process(switching))
+	require.NoError(t, c.Process(request(upgrade, 1)))
+	assert.Len(t, next.messages, 3)
+}
+
+// In packet capture, pipelined requests can share a key. A response that
+// started before a request did must not be passed on as its answer.
+func TestRateLimit_DropsHeldResponseThatStartedBeforeTheRequest(t *testing.T) {
+	c, next, stats := newHoldingCollector(t, 1000)
+	streamID := uuid.New()
+	start := time.Now()
+
+	early := response(streamID, 1, []byte("secret"))
+	early.ObservationTime = start
+	later := request(streamID, 1)
+	later.ObservationTime = start.Add(time.Millisecond)
+	require.NoError(t, c.Process(early))
+	require.NoError(t, c.Process(later))
+
+	require.Len(t, next.messages, 1)
+	assert.IsType(t, akinet.HTTPRequest{}, next.messages[0])
+	assert.EqualValues(t, 1, stats.Snapshot().ResponsesDroppedNoMatchingRequest)
+	assert.Len(t, c.RequestArrivalTimes, 1)
+}
+
+func TestHeldResponses_CountHeaders(t *testing.T) {
+	large := heldResponse{
+		key: requestKey{"stream", 1},
+		pnt: akinet.ParsedNetworkTraffic{Content: akinet.HTTPResponse{
+			Header: http.Header{"X": {string(make([]byte, heldResponsesMaxBytes))}},
+		}},
+	}
+	assert.Len(t, newHeldResponses().add(large), 1)
+}
+
 // An excluded request never reaches the rate limiter, so nothing of its early
 // response may get past it.
 func TestRateLimit_DropsEarlyResponseOfExcludedRequest(t *testing.T) {
@@ -153,10 +203,10 @@ func TestAfterRequest(t *testing.T) {
 
 	early := afterRequest(akinet.ParsedNetworkTraffic{
 		ObservationTime: end.Add(-time.Second),
-		FinalPacketTime: end.Add(-time.Second),
+		FinalPacketTime: end.Add(-time.Second + time.Millisecond),
 	}, sent)
 	assert.Equal(t, end.Add(time.Microsecond), early.ObservationTime)
-	assert.Equal(t, end.Add(time.Microsecond), early.FinalPacketTime)
+	assert.Equal(t, end.Add(time.Microsecond+time.Millisecond), early.FinalPacketTime)
 
 	late := akinet.ParsedNetworkTraffic{
 		ObservationTime: end.Add(time.Second),

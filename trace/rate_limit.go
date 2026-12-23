@@ -2,6 +2,7 @@ package trace
 
 import (
 	"math/rand"
+	"net/http"
 	"sync"
 	"time"
 
@@ -337,9 +338,13 @@ func (r *rateLimitCollector) Process(pnt akinet.ParsedNetworkTraffic) error {
 			// this entry instantly prunable and silently restore the
 			// misattribution it exists to prevent.
 			r.SeenRequestStreams[key.StreamID] = time.Now()
-			if held, ok := r.heldResponses.take(key); ok {
+			held, ok := r.heldResponses.take(key)
+			if ok && answers(held.pnt, pnt) {
 				r.NextCollector.Process(afterRequest(held.pnt, pnt))
 			} else {
+				if ok {
+					r.dropResponse(held)
+				}
 				r.trackRequest(key, pnt.ObservationTime)
 			}
 		} else {
@@ -444,7 +449,8 @@ func (r *rateLimitCollector) expireRequests(threshold time.Time) {
 }
 
 // handleUnmatchedResponse drops a response whose request we know we rejected or
-// gave up on, and holds any other in case the request is still to come.
+// gave up on, and holds any other final response in case its request is still
+// to come.
 func (r *rateLimitCollector) handleUnmatchedResponse(pnt akinet.ParsedNetworkTraffic, key requestKey) {
 	h := heldResponse{key: key, pnt: pnt, heldAt: time.Now()}
 
@@ -464,6 +470,15 @@ func (r *rateLimitCollector) handleUnmatchedResponse(pnt akinet.ParsedNetworkTra
 	// Classified now, while the maps and the tracker describe the moment the
 	// response arrived; counted only if it is eventually dropped.
 	h.countReason = r.unmatchedResponseReason(pnt, key)
+
+	// An interim response, such as 100 Continue, takes its request's key but is
+	// not the answer to it.
+	status := pnt.Content.(akinet.HTTPResponse).StatusCode
+	if status >= 100 && status < 200 && status != http.StatusSwitchingProtocols {
+		r.dropResponse(h)
+		return
+	}
+
 	for _, evicted := range r.heldResponses.add(h) {
 		r.dropResponse(evicted)
 	}

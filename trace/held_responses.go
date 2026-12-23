@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	// Shorter than pairCacheExpiration, so a drop is recorded while a request
-	// still waiting downstream can be attributed to it.
+	// Shorter than pairCacheExpiration, so that a drop is usually recorded while
+	// a request still waiting downstream can be attributed to it.
 	heldResponseTimeout = 50 * time.Second
 
 	// Per collector.
@@ -29,12 +29,23 @@ type heldResponse struct {
 	countReason func()
 }
 
+// size counts the bytes holding the response keeps alive.
 func (h heldResponse) size() int64 {
-	return h.pnt.Content.(akinet.HTTPResponse).Body.Len()
+	r := h.pnt.Content.(akinet.HTTPResponse)
+	size := r.Body.Len()
+	for name, values := range r.Header {
+		for _, value := range values {
+			size += int64(len(name) + len(value))
+		}
+	}
+	for _, cookie := range r.Cookies {
+		size += int64(len(cookie.Raw))
+	}
+	return size
 }
 
 // heldResponses keeps responses in arrival order, bounded in number and in
-// total body size.
+// total size.
 type heldResponses struct {
 	byKey map[requestKey]*list.Element
 	order *list.List
@@ -91,16 +102,25 @@ func (hs *heldResponses) remove(e *list.Element) heldResponse {
 	return h
 }
 
-// afterRequest moves an early response's timestamps to just after its request
-// ended. The back end drops witnesses whose processing latency is zero or
-// negative.
+// answers reports whether a held response can belong to the request that
+// shares its key. Pipelined requests in packet capture can share one, and a
+// response that started before a request did answers an earlier request, which
+// may be one a filter removed. eBPF, which captures the TLS traffic, gives
+// every exchange its own key.
+func answers(response, request akinet.ParsedNetworkTraffic) bool {
+	return request.TransportSecurity == akinet.TransportSecurityTLS ||
+		!response.ObservationTime.Before(request.ObservationTime)
+}
+
+// afterRequest moves an early response to start just after its request ended,
+// keeping its duration. The back end drops witnesses whose processing latency
+// is zero or negative.
 func afterRequest(response, request akinet.ParsedNetworkTraffic) akinet.ParsedNetworkTraffic {
 	earliest := request.FinalPacketTime.Add(time.Microsecond)
 	if response.ObservationTime.Before(earliest) {
+		duration := max(response.FinalPacketTime.Sub(response.ObservationTime), 0)
 		response.ObservationTime = earliest
-	}
-	if response.FinalPacketTime.Before(response.ObservationTime) {
-		response.FinalPacketTime = response.ObservationTime
+		response.FinalPacketTime = earliest.Add(duration)
 	}
 	return response
 }
