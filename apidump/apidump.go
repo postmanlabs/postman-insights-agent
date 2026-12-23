@@ -203,15 +203,16 @@ type HTTPSCaptureArgs struct {
 	ContainerNetnsInode uint64
 
 	// BodySizeCap is the per-SSL-call plaintext byte cap forwarded to BPF as
-	// max_capture_bytes. It is NOT equivalent to the HTTP path's
+	// max_capture_bytes when this process loads its own programs; with a
+	// NodeCollector, the collector's MaxCaptureBytes applies instead. It is NOT equivalent to the HTTP path's
 	// MaxWitnessSize_bytes (30 MB upload cap): MaxWitnessSize_bytes limits a
 	// fully-reassembled witness at the collector layer, whereas BodySizeCap
 	// limits how many bytes the BPF program copies from the SSL buffer into the
 	// ringbuf per SSL_read/SSL_write call, in kernel space. A single HTTPS body
 	// spans many such calls, so effective per-request coverage is higher.
-	// Defaults to 4096 (== MAX_EVENT_PAYLOAD in event.h), which is the size of
-	// the fixed payload array in the ssl_event struct. The thermostat may lower
-	// this at runtime under CPU pressure.
+	// 0 means MAX_EVENT_PAYLOAD (16384, event.h), the size of the fixed
+	// payload array in the ssl_event struct. The thermostat may lower this at
+	// runtime under CPU pressure.
 	BodySizeCap uint32
 
 	// DisableThermostat skips the CPU thermostat that lowers max_capture_bytes
@@ -227,13 +228,13 @@ type HTTPSCaptureArgs struct {
 	RateCapPerSec uint32
 
 	// NodeCollector, when non-nil, is a node-scoped shared eBPF collector
-	// that was already initialised (loader.Load called once). startHTTPSeBPFCapture
-	// will call NodeCollector.Subscribe instead of spinning up its own
-	// ebpf.Collect() pipeline, avoiding redundant BPF program loads for each
+	// that was already initialised (loader.Load called once). HTTPS capture
+	// then subscribes to it (NodeCollector.Subscribe) instead of starting its
+	// own ebpf.Start pipeline, avoiding redundant BPF program loads for each
 	// monitored pod on the same node.
 	//
-	// When nil (standalone apidump, tests), startHTTPSeBPFCapture falls back to
-	// the original ebpf.Collect() path. The DaemonSet path disables HTTPS
+	// When nil (standalone apidump, the sidecar, tests), HTTPS capture loads
+	// its own programs with ebpf.Start. The DaemonSet path disables HTTPS
 	// capture when NodeCollector is unavailable rather than falling back.
 	NodeCollector *ebpf.NodeCollector
 }
@@ -1516,7 +1517,7 @@ func (a *apidump) Run() error {
 		_ = https.start(httpsCtx, args, pool, httpsCollector, &doneWG, apidumpAmplitudeTelemetry,
 			a.traceTags[tags.XAkitaKubernetesPod])
 		printer.Stderr.Infof("HTTPS capture (eBPF) started with libraries=%s, body-cap=%d.\n",
-			https.libraries, args.HTTPS.BodySizeCap)
+			https.libraries, https.bodyCap)
 	}
 
 	// All configured capture pipelines have been started -- this is the first

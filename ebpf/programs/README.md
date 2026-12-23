@@ -121,7 +121,10 @@ The verifier log includes program PC, register types, and stack state. The
 common failure modes are:
 
 1. **Unbounded read** — `bpf_probe_read_user(buf, len, src)` where `len`
-   isn't statically bounded. Fix: mask with `(MAX - 1)` for power-of-two MAX.
+   isn't statically bounded. Fix: zero-extend it and clamp it with a
+   conditional (`if (len > MAX) len = MAX;`), as `emit_event` in
+   `libssl.bpf.c` does; a `& (MAX - 1)` mask truncates a length of exactly
+   MAX to 0.
 2. **Invalid map access** — using a pointer returned by `bpf_map_lookup_elem`
    without a NULL check.
 3. **Unreachable code / dead instructions** — usually indicates a

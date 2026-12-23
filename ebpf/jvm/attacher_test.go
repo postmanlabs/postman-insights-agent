@@ -602,6 +602,11 @@ func TestNewAttacherChecksum(t *testing.T) {
 	require.NoError(t, os.WriteFile(jar, []byte("jar"), 0o644))
 	sum := sha256.Sum256([]byte("jar"))
 	cfg := AttacherConfig{HelperPath: helper, JarPath: jar, ChecksumPath: sums, AgentArgs: func() string { return "" }}
+	// The test may run without CAP_SETUID and CAP_SETGID; that check has its
+	// own test.
+	orig := missingSetIDCaps
+	t.Cleanup(func() { missingSetIDCaps = orig })
+	missingSetIDCaps = func() []string { return nil }
 
 	for _, content := range []string{"", " \n"} {
 		require.NoError(t, os.WriteFile(sums, []byte(content), 0o644))

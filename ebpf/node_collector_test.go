@@ -38,6 +38,12 @@ func TestNodeCollectorConfig_ZeroValue(t *testing.T) {
 	assert.False(t, cfg.DisableThermostat)
 }
 
+func TestNodeCollectorConfig_MaxCaptureBytes(t *testing.T) {
+	assert.Equal(t, uint32(4096), NodeCollectorConfig{}.maxCaptureBytes(), "default")
+	assert.Equal(t, uint32(16384), NodeCollectorConfig{MaxCaptureBytes: 16384}.maxCaptureBytes(), "override")
+	assert.Equal(t, uint32(1024), NodeCollectorConfig{MaxCaptureBytes: 1024}.maxCaptureBytes(), "override below the default")
+}
+
 // ---------------------------------------------------------------------------
 // NewNodeCollector — stub path (no BPF kernel support)
 // ---------------------------------------------------------------------------
@@ -95,6 +101,8 @@ func TestNodeCollectorStub_Subscribe(t *testing.T) {
 	defer func() { _ = nc.Close() }()
 
 	out := make(chan akinet.ParsedNetworkTraffic, 1)
+	assert.Equal(t, uint32(4096), nc.MaxCaptureBytes(), "default payload cap")
+
 	disco := make(chan discovery.Target)
 	ctx, cancelCtx := context.WithCancel(context.Background())
 	defer cancelCtx()

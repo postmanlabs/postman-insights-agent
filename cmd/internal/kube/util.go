@@ -128,7 +128,11 @@ func (opts SidecarOpts) httpsArgs() []string {
 // capabilities returns the Linux capabilities the sidecar adds. Java capture
 // also needs SYS_PTRACE: the agent writes each JVM's control file through
 // /proc/<pid>/root, which the kernel opens for a process of another user only
-// with it, and JVMs often run as a non-root user.
+// with it, and JVMs often run as a non-root user. OpenSSL capture needs it
+// too when the app runs as another user than the agent (root by default; a
+// pod-level runAsUser applies to the sidecar too), to read the app's
+// /proc/<pid>/maps and open its libraries through /proc/<pid>/root, but it is
+// added only with java.
 func (opts SidecarOpts) capabilities() []string {
 	caps := []string{"NET_RAW"}
 	if !opts.EnableHTTPSCapture {
@@ -305,9 +309,11 @@ func createPostmanSidecar(opts SidecarOpts) v1.Container {
 // the sidecar runs under the container runtime's default seccomp profile. It
 // is set on the sidecar only, never on the application's containers.
 //
-// The sidecar has BPF and PERFMON but not SYS_ADMIN. containerd's default
-// profile allows bpf and perf_event_open to such a container from 1.6.9;
-// older versions allow them only with SYS_ADMIN.
+// containerd's default profile allows bpf and perf_event_open to a container
+// with BPF and PERFMON from 1.6.9; older versions allow them only with
+// SYS_ADMIN. The sidecar is not given SYS_ADMIN, but today its libssl
+// uprobes do not attach without it (perf_event_open is denied), whatever the
+// seccomp profile.
 func (opts SidecarOpts) securityContext(caps []v1.Capability) *v1.SecurityContext {
 	sc := &v1.SecurityContext{Capabilities: &v1.Capabilities{Add: caps}}
 	if opts.EnableHTTPSCapture {

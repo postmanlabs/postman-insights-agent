@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Combined Node test server: REST HTTPS + gRPC-TLS in one process.
-// Capture path: kube run --enable-https-capture (libssl / static BoringSSL uprobes on node).
+// Capture path: kube run --enable-https-capture (libssl / static OpenSSL uprobes on node).
 
 'use strict';
 

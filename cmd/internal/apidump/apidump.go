@@ -541,35 +541,31 @@ func init() {
 		&enableHTTPSCapture,
 		"enable-https-capture",
 		false,
-		"Enable HTTPS traffic capture via eBPF uprobes on userspace TLS libraries. "+
-			"Requires a Linux kernel >= 5.10, CAP_BPF + CAP_PERFMON, and a binary built with the insights_bpf build tag.",
+		"Capture HTTPS traffic with eBPF, from OpenSSL and Java (Linux 5.10 or newer). Needs extra privileges.",
 	)
 	Cmd.Flags().StringSliceVar(
 		&httpsLibraries,
 		"https-libraries",
 		slices.Clone(ebpf.DefaultLibraries),
-		"TLS libraries to capture HTTPS traffic from: openssl, java (preview). Java needs JVMs started with "+
-			"-javaagent here; only kube run loads the agent into running JVMs.",
+		"TLS libraries to capture HTTPS from: openssl, java (JVMs need -javaagent).",
 	)
 	Cmd.Flags().Uint32Var(
 		&httpsBodySizeCap,
 		"https-body-size-cap",
 		16384,
-		"Maximum plaintext bytes captured per SSL_read/SSL_write event. Larger bodies are truncated.",
+		"Maximum plaintext bytes captured per TLS read or write, at most 16384.",
 	)
 	Cmd.Flags().Uint16Var(
 		&httpsCBPFExcludePort,
 		"https-cbpf-exclude-port",
 		443,
-		"TCP port whose packets are removed from the cBPF filter when --enable-https-capture is set. "+
-			"Avoids double-counting handshake bytes already captured via eBPF.",
+		"TCP port that packet capture skips while HTTPS capture runs, so TLS traffic is not counted twice (0 = skip none).",
 	)
 	Cmd.Flags().Uint32Var(
 		&httpsRateCapPerSec,
 		"https-rate-cap-per-sec",
 		0,
-		"Per-PID rate cap (events/sec) for HTTPS capture (sampling layer 2). 0 disables. "+
-			"Recommended: 1000 for production workloads. Kernel-enforced via a token bucket.",
+		"Maximum HTTPS capture events per second per process (0 = no limit).",
 	)
 	Cmd.Flags().BoolVar(
 		&httpsNoThermostat,
