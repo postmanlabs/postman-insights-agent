@@ -130,6 +130,38 @@ func TestCoverageTrackerIgnoresPodConfiguredReplayAfterServiceResolved(t *testin
 	}
 }
 
+// A host-network-skipped pod is still running and healthy, unlike
+// CoveragePodStopped/CoveragePodFailed's pods, so it keeps being re-walked by
+// the reconcile loop, which unconditionally re-fires CoveragePodConfigured.
+// The rank guard must reject that stale replay rather than regress an
+// already-terminal target back to pod_configured -- while a genuine
+// pod_stopped/pod_failed, reflecting the pod actually being gone, must still
+// override it.
+func TestCoverageTrackerIgnoresPodConfiguredReplayAfterHostNetworkSkipped(t *testing.T) {
+	tracker := NewCoverageTracker("agent-1", 10)
+	pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-1"}}
+
+	tracker.Observe(pod, CoveragePodDiscovered, "", "")
+	tracker.Observe(pod, CoveragePodConfigured, "configured", "")
+	tracker.Observe(pod, CoverageHostNetworkSkipped, "host_network", "")
+
+	if changed := tracker.Observe(pod, CoveragePodConfigured, "configured", ""); changed {
+		t.Fatal("reconcile re-observing pod_configured after a host-network skip reported a change")
+	}
+
+	target := tracker.Snapshot().Targets[0]
+	if target.CurrentStage != CoverageHostNetworkSkipped {
+		t.Fatalf("current_stage = %q, want host_network_skipped to survive the reconcile replay", target.CurrentStage)
+	}
+	if len(target.Transitions) != 3 {
+		t.Fatalf("transitions = %+v, want the reconcile replay to add no new transition", target.Transitions)
+	}
+
+	if changed := tracker.Observe(pod, CoveragePodStopped, "terminated", ""); !changed {
+		t.Fatal("pod_stopped after a host-network skip reported no change")
+	}
+}
+
 func TestCoverageTrackerConcurrentObserveAndSnapshot(t *testing.T) {
 	tracker := NewCoverageTracker("agent-1", 100)
 	pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "uid-1"}}

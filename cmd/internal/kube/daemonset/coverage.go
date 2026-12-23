@@ -272,6 +272,10 @@ var coverageStageRank = map[CoverageStage]int{
 	CoverageServiceResolved:         3,
 	CoverageCapturing:               4,
 	CoverageUploading:               5,
+	// Ranked, unlike stopped/failed, because this pod stays alive and keeps
+	// being re-observed; without a rank a lower-stage replay would overwrite
+	// the terminal skip.
+	CoverageHostNetworkSkipped: 6,
 }
 
 func (d *Daemonset) observeCoverage(pod corev1.Pod, stage CoverageStage, reason, service string) {
