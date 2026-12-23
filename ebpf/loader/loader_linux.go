@@ -49,7 +49,7 @@ func Load(cfg Config) (*Loader, error) {
 		return nil, fmt.Errorf("ebpf: load libssl spec: %w", err)
 	}
 
-	// Override .rodata constants declared in libssl.bpf.c.
+	// Set the .rodata constant declared in libssl.bpf.c.
 	if err := spec.Variables["enforce_pid_allowlist"].Set(cfg.bpfEnforce()); err != nil {
 		return nil, fmt.Errorf("ebpf: set enforce_pid_allowlist: %w", err)
 	}

@@ -237,6 +237,9 @@ func (d *Daemonset) handlePodAddEvent(pod coreV1.Pod) {
 	if _, loaded := d.PodArgsByNameMap.Load(pod.UID); loaded {
 		return
 	}
+	if podHasFinished(pod) {
+		return
+	}
 
 	// Filter out pods that do not have the agent sidecar container
 	podsWithoutAgentSidecar, err := d.KubeClient.FilterPodsByContainerImage([]coreV1.Pod{pod}, agentImage, true)
@@ -349,7 +352,7 @@ func (d *Daemonset) handlePodModifyEvent(pod coreV1.Pod) {
 	}
 
 	// Check if the pods status is running
-	if pod.Status.Phase == coreV1.PodRunning && podArgs.PodTrafficMonitorState == PodPending {
+	if podReadyToConfigure(pod) && podArgs.PodTrafficMonitorState == PodPending {
 		printer.Debugf("Pod is running, starting api dump process, pod name: %s\n", podArgs.PodName)
 		err := d.inspectPodForEnvVars(pod, podArgs)
 		if err != nil {
@@ -391,6 +394,18 @@ func (d *Daemonset) handlePodModifyEvent(pod coreV1.Pod) {
 			return
 		}
 	}
+}
+
+// podHasFinished reports whether all of the pod's containers have exited for
+// good, so it will not produce traffic.
+func podHasFinished(pod coreV1.Pod) bool {
+	return pod.Status.Phase == coreV1.PodSucceeded || pod.Status.Phase == coreV1.PodFailed
+}
+
+// podReadyToConfigure reports whether every container has started, so that
+// none of their env vars is missed.
+func podReadyToConfigure(pod coreV1.Pod) bool {
+	return pod.Status.Phase == coreV1.PodRunning
 }
 
 // inspectPodForEnvVars reads the POSTMAN_INSIGHTS_* environment variables of
@@ -543,8 +558,8 @@ func (d *Daemonset) configurePod(
 // boolean is logged and ignored, as if the container did not set it; it does
 // not undo a true value in another container.
 func podDisablesReproMode(podName string, containerConfigMap map[string]containerConfig) bool {
-	for _, containerUUID := range slices.Sorted(stdmaps.Keys(containerConfigMap)) {
-		value := containerConfigMap[containerUUID].disableReproMode
+	for containerUUID, cfg := range containerConfigMap {
+		value := cfg.disableReproMode
 		if value == "" {
 			continue
 		}

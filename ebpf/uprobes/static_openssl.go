@@ -9,7 +9,7 @@ import (
 )
 
 // staticLibSSLComms lists /proc/<pid>/comm values for runtimes that commonly
-// embed BoringSSL/OpenSSL in the main executable rather than libssl.so.
+// embed OpenSSL in the main executable rather than libssl.so.
 var staticLibSSLComms = map[string]struct{}{
 	"node": {},
 }
@@ -27,7 +27,7 @@ func FindStaticLibSSL(pid uint32) (*LibSSLPath, error) {
 }
 
 // FindStaticLibSSLAt locates SSL_* symbols inside the target's main executable.
-// Used for Node.js builds that statically link BoringSSL (official node:20
+// Used for Node.js builds that statically link OpenSSL (the official node
 // images). Returns ErrNotFound when the process is not a candidate or the
 // binary does not export the required symbols.
 //
@@ -73,7 +73,7 @@ func staticExecutableELFPath(procRoot string, pid uint32) string {
 }
 
 // FindLibSSLAnyAt tries dynamic libssl.so discovery first, then falls back to
-// static SSL_* symbols in the main executable (Node BoringSSL).
+// static SSL_* symbols in the main executable (Node.js with its own OpenSSL).
 func FindLibSSLAnyAt(procRoot string, pid uint32) (*LibSSLPath, error) {
 	lib, err := FindLibSSLAt(procRoot, pid)
 	if err == nil {

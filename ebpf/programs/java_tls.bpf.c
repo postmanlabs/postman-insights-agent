@@ -16,8 +16,8 @@
 // Every positional write on the node runs these programs, so the first check
 // is the offset: one compare, then out for every normal write.
 //
-// Only frames from processes in allowed network namespaces (java_netns, the
-// monitored pods) are accepted. The kernel stamps pid, tid and netns itself,
+// Only frames from processes in allowed network namespaces (java_netns: the
+// monitored pods, or the agent's own in a sidecar or standalone apidump) are accepted. The kernel stamps pid, tid and netns itself,
 // so an agent cannot attribute traffic to another pod.
 
 //go:build ignore
@@ -36,7 +36,8 @@ char LICENSE[] SEC("license") = "GPL";    // required for some BPF helpers
 
 // Network namespaces whose processes may send frames. Userspace adds a
 // monitored pod's netns inode when it starts capturing for the pod and
-// removes it when the pod goes away. Keyed by netns rather than PID because
+// removes it when the pod goes away; a sidecar or standalone agent adds its
+// own. Keyed by netns rather than PID because
 // the netns inode is the same in every PID namespace (see current_netns).
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);

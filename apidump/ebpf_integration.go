@@ -347,6 +347,9 @@ func httpsTelemetryWorker(
 type httpsCapture struct {
 	// libraries are the TLS libraries captured.
 	libraries ebpf.Libraries
+	// bodyCap is the payload cap the BPF programs were loaded with: the
+	// NodeCollector's on the DaemonSet path, BodySizeCap otherwise.
+	bodyCap uint32
 	// standalone holds the loaded BPF programs when there is no NodeCollector
 	// (standalone apidump); nil on the DaemonSet path, where the
 	// NodeCollector loaded them for the node and buildHTTPSArgs chose the
@@ -363,7 +366,7 @@ func prepareHTTPSCapture(args *Args) *httpsCapture {
 		return nil
 	}
 	if args.HTTPS.NodeCollector != nil {
-		return &httpsCapture{libraries: args.HTTPS.Libraries}
+		return &httpsCapture{libraries: args.HTTPS.Libraries, bodyCap: args.HTTPS.NodeCollector.MaxCaptureBytes()}
 	}
 	c, err := ebpf.Start(httpsLoadArgs(args))
 	if errors.Is(err, ebpf.ErrKernelTooOld) {
@@ -374,7 +377,7 @@ func prepareHTTPSCapture(args *Args) *httpsCapture {
 		printer.Stderr.Warningf("HTTPS capture (eBPF) disabled: %v\n", err)
 		return nil
 	}
-	return &httpsCapture{libraries: c.Libraries(), standalone: c}
+	return &httpsCapture{libraries: c.Libraries(), bodyCap: httpsBodyCap(args), standalone: c}
 }
 
 // httpsLoadArgs returns the settings the BPF programs are loaded with.

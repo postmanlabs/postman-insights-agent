@@ -126,9 +126,7 @@ type NodeCollectorConfig struct {
 // captures without Java (Libraries). It fails when that leaves nothing to
 // capture.
 func NewNodeCollector(cfg NodeCollectorConfig) (*NodeCollector, error) {
-	if cfg.MaxCaptureBytes == 0 {
-		cfg.MaxCaptureBytes = 4096
-	}
+	cfg.MaxCaptureBytes = cfg.maxCaptureBytes()
 	if cfg.FlowIdleTimeout == 0 {
 		cfg.FlowIdleTimeout = 30 * time.Second
 	}
@@ -340,6 +338,10 @@ func (nc *NodeCollector) Manager() *uprobes.Manager { return nc.mgr }
 // HostNetns returns the network namespace inode of the node, or 0 when
 // unknown; see PodNetnsSkipReason.
 func (nc *NodeCollector) HostNetns() uint64 { return nc.hostNetns }
+
+// MaxCaptureBytes is the payload cap the programs were loaded with, before
+// the thermostat lowers it.
+func (nc *NodeCollector) MaxCaptureBytes() uint32 { return nc.maxCaptureBytes }
 
 // Libraries returns the TLS libraries nc captures from: those it was
 // configured for, without Java when the Java programs did not load.
