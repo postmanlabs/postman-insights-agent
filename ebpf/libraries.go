@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"os"
 	"strings"
 
 	"github.com/postmanlabs/postman-insights-agent/printer"
@@ -93,6 +94,12 @@ const (
 	NotHostNetwork
 	OnHostNetwork
 )
+
+// InKubernetes reports whether this process is running inside a Kubernetes
+// pod, via the KUBERNETES_SERVICE_HOST env var the kubelet always sets.
+func InKubernetes() bool {
+	return os.Getenv("KUBERNETES_SERVICE_HOST") != ""
+}
 
 // HostNetworkInput is the pod's observed network configuration. Zero IPs
 // or netns inodes are unknown.

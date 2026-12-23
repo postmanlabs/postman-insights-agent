@@ -67,7 +67,7 @@ func Start(load LoadArgs) (*Capture, error) {
 	// In a pod, capture only in the pod's own network namespace, or not at
 	// all when that namespace is not the pod's alone (StandaloneScope). Java
 	// is confined to the agent's netns anyway, so it needs it known.
-	inKubernetes := os.Getenv("KUBERNETES_SERVICE_HOST") != ""
+	inKubernetes := InKubernetes()
 	hostNetwork := HostNetworkUnknown
 	if inKubernetes {
 		hostNetwork = podHostNetwork(c.javaNetns)
