@@ -101,7 +101,7 @@ func TestNodeCollectorStub_Subscribe(t *testing.T) {
 	defer func() { _ = nc.Close() }()
 
 	out := make(chan akinet.ParsedNetworkTraffic, 1)
-	assert.Equal(t, uint32(4096), nc.MaxCaptureBytes(), "default payload cap")
+	assert.Equal(t, uint32(16384), nc.MaxCaptureBytes(), "default payload cap")
 
 	disco := make(chan discovery.Target)
 	ctx, cancelCtx := context.WithCancel(context.Background())
