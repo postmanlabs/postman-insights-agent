@@ -24,6 +24,7 @@ type NodeCollectorConfig struct {
 	FlowIdleTimeout   time.Duration
 	DisableThermostat bool
 	EnableJava        bool
+	HostNetns         uint64
 	DisableOpenSSL    bool
 }
 

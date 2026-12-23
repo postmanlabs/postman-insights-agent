@@ -81,6 +81,16 @@ var (
 	// Amplitude analytics tracker for the apidump process. Distinct from the
 	// per-target capture counters that travel on Args.reportTelemetryCount.
 	apidumpAmplitudeTelemetry telemetry.Tracker
+
+	// waitForHostNetworkStopSignal blocks until SIGINT/SIGTERM, for Run() to
+	// wait on when a host-network pod has no command and no DaemonSet stop
+	// channel. A package variable so tests can substitute something they
+	// control instead of leaking a real OS signal subscription.
+	waitForHostNetworkStopSignal = func() {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		<-ctx.Done()
+	}
 )
 
 // Args for running apidump as daemonset in Kubernetes
@@ -128,6 +138,10 @@ type DaemonsetArgs struct {
 	// different pods on the same daemonset can run different capture modes
 	// (e.g. HTTPS capture enabled on some pods, not others).
 	SetCaptureMode func(mode string) `json:"-"`
+
+	// SetHostNetworkSkipped records a terminal, intentional coverage outcome
+	// once, when a confirmed host-network pod's capture is permanently skipped.
+	SetHostNetworkSkipped func(reason string) `json:"-"`
 }
 
 func (a Args) reportTelemetryEvent(event string) {
@@ -336,6 +350,10 @@ type Args struct {
 	//
 	// Requires a build with the `insights_bpf` tag on Linux. Stubbed elsewhere.
 	HTTPS HTTPSCaptureArgs
+
+	// OnHostNetwork is true only when the pod is confirmed to share the node's
+	// network namespace. Unknown must not disable capture.
+	OnHostNetwork bool
 
 	// Discovery mode fields: when DiscoveryMode is true, the agent registers the
 	// service with the backend via RegisterDiscoveredService before starting capture.
@@ -929,6 +947,18 @@ func Run(args Args) error {
 	return <-errChan
 }
 
+// wrapSubcommandErr preserves the subcommand's exit status in the returned error.
+func wrapSubcommandErr(cmdErr error) error {
+	subcmdErr := errors.Wrap(cmdErr, "failed to run subcommand")
+	if exitErr, ok := errors.Cause(subcmdErr).(*exec.ExitError); ok {
+		subcmdErr = util.ExitError{
+			ExitCode: exitErr.ExitCode(),
+			Err:      subcmdErr,
+		}
+	}
+	return subcmdErr
+}
+
 func (a *apidump) Run() error {
 	var args *Args = a.Args
 
@@ -948,15 +978,44 @@ func (a *apidump) Run() error {
 	// checkpoint updates categorize every early-return site without having to
 	// annotate each one individually.
 	lastCheckpoint := "service_lookup"
-	// An intentional skip (ingestion disabled by the backend) is not a startup
-	// failure, so it must not emit apidump_start_failed.
+	// Intentional skips are not startup failures.
 	ingestSkipped := false
+	hostSkipped := false
 	defer func() {
-		if !startupSucceeded && !ingestSkipped {
+		if !startupSucceeded && !ingestSkipped && !hostSkipped {
 			args.reportTelemetryEvent("apidump_start_failed")
 			args.setFailureCategory(lastCheckpoint)
 		}
 	}()
+
+	if args.OnHostNetwork {
+		podName := args.Tags[tags.XAkitaKubernetesPod]
+		daemonsetArgs, isDaemonset := args.DaemonsetArgs.Get()
+		if isDaemonset && podName == "" {
+			podName = daemonsetArgs.TraceTags[tags.XAkitaKubernetesPod]
+		}
+		printer.Stderr.Warningf("apidump: no capture for pod %s: it is on the host network, so its traffic cannot be distinguished from other host-network pods' traffic or the node's own\n", podName)
+		if isDaemonset && daemonsetArgs.SetHostNetworkSkipped != nil {
+			daemonsetArgs.SetHostNetworkSkipped("host_network")
+		}
+		hostSkipped = true
+		if args.ExecCommand != "" {
+			cmdErr := runCommand(args.ExecCommandUser, args.ExecCommand)
+			if cmdErr != nil {
+				if apidumpAmplitudeTelemetry != nil {
+					apidumpAmplitudeTelemetry.Error("subcommand", cmdErr)
+				}
+				return wrapSubcommandErr(cmdErr)
+			}
+			return nil
+		}
+		if isDaemonset && daemonsetArgs.StopChan != nil {
+			<-daemonsetArgs.StopChan
+			return nil
+		}
+		waitForHostNetworkStopSignal()
+		return nil
+	}
 
 	// Lookup service *first* (if we are remote), so identity/auth failures
 	// surface before we touch packet capture.
@@ -976,12 +1035,12 @@ func (a *apidump) Run() error {
 	}
 
 	var (
-		targetNetworkNamespace   optionals.Optional[string]
-		daemonSetProcessStopChan <-chan error
+		targetNetworkNamespace optionals.Optional[string]
+		stopChan               <-chan error
 	)
 	if daemonsetArgs, exists := a.DaemonsetArgs.Get(); exists {
 		targetNetworkNamespace = optionals.Some(daemonsetArgs.TargetNetworkNamespaceOpt)
-		daemonSetProcessStopChan = daemonsetArgs.StopChan
+		stopChan = daemonsetArgs.StopChan
 	}
 
 	// Get the interfaces to listen on.
@@ -1592,17 +1651,8 @@ func (a *apidump) Run() error {
 		printer.Stderr.RawOutput(subcommandOutputDelimiter)
 
 		if cmdErr != nil {
-			subcmdErr = errors.Wrap(cmdErr, "failed to run subcommand")
 			apidumpAmplitudeTelemetry.Error("subcommand", cmdErr)
-
-			// We promised to preserve the subcommand's exit code.
-			// Explicitly notify whoever is running us to exit.
-			if exitErr, ok := errors.Cause(subcmdErr).(*exec.ExitError); ok {
-				subcmdErr = util.ExitError{
-					ExitCode: exitErr.ExitCode(),
-					Err:      subcmdErr,
-				}
-			}
+			subcmdErr = wrapSubcommandErr(cmdErr)
 		} else {
 			// Check if we have any errors on our side.
 			select {
@@ -1656,7 +1706,7 @@ func (a *apidump) Run() error {
 						printer.Stderr.Errorf("Encountered an error on interface %s.  Error: %s\n", interfaceErr.interfaceName, interfaceErr.err.Error())
 						break DoneWaitingForSignal
 					}
-				case externalStopError := <-daemonSetProcessStopChan:
+				case externalStopError := <-stopChan:
 					printer.Stderr.Infof("Received external stop signal, error: %v\n", externalStopError)
 					break DoneWaitingForSignal
 				case <-discoveryTTLExpired:

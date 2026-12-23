@@ -1,6 +1,7 @@
 package ebpf
 
 import (
+	"os"
 	"strings"
 
 	"github.com/postmanlabs/postman-insights-agent/printer"
@@ -80,8 +81,8 @@ func HTTPSCaptureFromFlags(enabled bool, names []string) (bool, Libraries) {
 const (
 	skipPodNetnsUnknown    = "its network namespace is unknown"
 	skipNodeNetnsUnknown   = "the node's network namespace is unknown"
-	skipHostNetwork        = "it is on the node's network (hostNetwork)"
-	skipHostNetworkUnknown = "it is not known whether it is on the node's network (hostNetwork)"
+	skipHostNetwork        = "it is on the host network (hostNetwork: true)"
+	skipHostNetworkUnknown = "it is not known whether it is on the host network (hostNetwork)"
 )
 
 // HostNetwork is whether a pod is on the node's network. The zero value,
@@ -94,32 +95,46 @@ const (
 	OnHostNetwork
 )
 
-// PodHostNetwork tells whether the agent's pod is on the node's network, from
+// InKubernetes reports whether this process is running inside a Kubernetes
+// pod, via the KUBERNETES_SERVICE_HOST env var the kubelet always sets.
+func InKubernetes() bool {
+	return os.Getenv("KUBERNETES_SERVICE_HOST") != ""
+}
+
+// HostNetworkInput is the pod's observed network configuration. Zero IPs
+// or netns inodes are unknown.
+type HostNetworkInput struct {
+	PodIP, HostIP       string
+	OwnNetns, InitNetns uint64
+	RootPIDNamespace    bool
+}
+
+// PodHostNetwork tells whether the agent's pod is on the host network, from
 // what the agent sees in it. The generated sidecars set the pod's and node's
-// IPs, podIP and hostIP (POSTMAN_K8S_POD_IP and POSTMAN_K8S_HOST_IP, from the
-// downward API), which are the same for a hostNetwork pod. Without them, it
-// compares the pod's network namespace, ownNetns, with that of PID 1 in the
-// agent's /proc, initNetns:
-//   - Different: PID 1 is outside the pod, so the agent sees the node's
-//     processes (hostPID) and PID 1 is the node's init, on another network.
-//   - The same, and the agent sees kernel threads (rootPIDNamespace), which
-//     only the node's own PID namespace shows: PID 1 is the node's init, on
-//     the pod's network.
-//   - The same otherwise: PID 1 is either the pod's own first process
-//     (without hostPID), or the init of a node that is itself a container
-//     (kind, k3d) with the pod on its network. That is unknown.
-func PodHostNetwork(podIP, hostIP string, ownNetns, initNetns uint64, rootPIDNamespace bool) HostNetwork {
+// IPs (POSTMAN_K8S_POD_IP and POSTMAN_K8S_HOST_IP, from the downward API),
+// which are the same for a hostNetwork pod. Without them, it compares the
+// pod's network namespace with that of PID 1 in the agent's /proc:
+//   - Different: NotHostNetwork. PID 1 is outside the pod, so the agent sees
+//     the node's processes (hostPID) and PID 1 is the node's init, on another
+//     network.
+//   - The same, and the agent sees kernel threads (root PID namespace), which
+//     only the node's own PID namespace shows: OnHostNetwork, because PID 1 is
+//     the node's init, on the pod's network.
+//   - The same otherwise: HostNetworkUnknown. PID 1 is either the pod's own
+//     first process (without hostPID), or the init of a node that is itself a
+//     container (kind, k3d) with the pod on its network.
+func PodHostNetwork(in HostNetworkInput) HostNetwork {
 	switch {
-	case podIP != "" && hostIP != "":
-		if podIP == hostIP {
+	case in.PodIP != "" && in.HostIP != "":
+		if in.PodIP == in.HostIP {
 			return OnHostNetwork
 		}
 		return NotHostNetwork
-	case ownNetns == 0 || initNetns == 0:
+	case in.OwnNetns == 0 || in.InitNetns == 0:
 		return HostNetworkUnknown
-	case ownNetns != initNetns:
+	case in.OwnNetns != in.InitNetns:
 		return NotHostNetwork
-	case rootPIDNamespace:
+	case in.RootPIDNamespace:
 		return OnHostNetwork
 	}
 	return HostNetworkUnknown
@@ -158,7 +173,7 @@ func PodNetnsSkipReason(podNetns, hostNetns uint64) string {
 // nor does it when it cannot tell whether the pod is on the node's network
 // (PodHostNetwork). An agent on a host, outside Kubernetes, captures the
 // host's processes.
-func StandaloneScope(inKubernetes bool, ownNetns uint64, hostNetwork HostNetwork) (netns uint64, skipReason string) {
+func StandaloneScope(inKubernetes bool, ownNetns uint64, hostNetwork HostNetwork) (ns uint64, skipReason string) {
 	switch {
 	case !inKubernetes:
 		return 0, ""

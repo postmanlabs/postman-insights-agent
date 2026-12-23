@@ -472,8 +472,8 @@ func (h *httpsCapture) start(
 	// DaemonSet deployments bind-mount the kernel's root /proc to /host/proc.
 	// When present, use it for resolver lookups so BPF-emitted root-ns PIDs
 	// match /proc entries. Outside of DaemonSets, /proc is correct.
-	if _, err := os.Stat("/host/proc/self"); err == nil {
-		ebpfArgs.ProcRoot = "/host/proc"
+	if _, err := os.Stat(ebpf.HostProcRoot + "/self"); err == nil {
+		ebpfArgs.ProcRoot = ebpf.HostProcRoot
 	}
 
 	// Unlike libpcap, uprobes are not network-namespace confined. A non-zero

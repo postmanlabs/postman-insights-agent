@@ -36,6 +36,9 @@ import (
 // ebpf/discovery package directly when overriding Args.Discovery.
 type DiscoveryChan = <-chan discovery.Target
 
+// HostProcRoot is where the agent's Kubernetes manifests mount the node's /proc.
+const HostProcRoot = "/host/proc"
+
 // ErrUnsupported is returned by Start and Collect on platforms / builds where
 // the eBPF subsystem is unavailable.
 var ErrUnsupported = errors.New("ebpf: HTTPS capture not supported on this platform/build")

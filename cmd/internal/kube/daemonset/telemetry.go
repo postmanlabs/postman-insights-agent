@@ -107,6 +107,7 @@ var verboseOnlyTelemetryEvents = map[string]struct{}{
 	"pod_configuration_failed":  {},
 	"pod_stopped":               {},
 	"pod_failed":                {},
+	"host_network_skipped":      {},
 
 	"service_resolution_started": {},
 	"service_resolved":           {},

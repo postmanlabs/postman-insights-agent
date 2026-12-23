@@ -85,6 +85,11 @@ const (
 	// folded into CoveragePodStopped -- the pod can still be alive in the
 	// cluster while its capture process has died.
 	CoveragePodFailed CoverageStage = "pod_failed"
+
+	// CoverageHostNetworkSkipped is a terminal, intentional capture outcome for
+	// a still-running, healthy host-network pod. Capture is permanently off for
+	// the pod; this is neither a normal pod-lifecycle end nor a failure.
+	CoverageHostNetworkSkipped CoverageStage = "host_network_skipped"
 )
 
 // terminalRetention bounds how long a target record survives in the
@@ -267,6 +272,10 @@ var coverageStageRank = map[CoverageStage]int{
 	CoverageServiceResolved:         3,
 	CoverageCapturing:               4,
 	CoverageUploading:               5,
+	// Ranked, unlike stopped/failed, because this pod stays alive and keeps
+	// being re-observed; without a rank a lower-stage replay would overwrite
+	// the terminal skip.
+	CoverageHostNetworkSkipped: 6,
 }
 
 func (d *Daemonset) observeCoverage(pod corev1.Pod, stage CoverageStage, reason, service string) {
@@ -310,6 +319,8 @@ func coverageEventName(stage CoverageStage) string {
 		return "pod_stopped"
 	case CoveragePodFailed:
 		return "pod_failed"
+	case CoverageHostNetworkSkipped:
+		return "host_network_skipped"
 	default:
 		return ""
 	}
@@ -470,8 +481,9 @@ func (t *CoverageTracker) ObserveByUID(podUID string, stage CoverageStage, reaso
 // isTerminalStage reports whether a target at this stage will never advance
 // again, making its record safe to evict once it has been reported.
 //
-// The two pod_* stages are the natural end of a monitored target's lifecycle.
-// The other two matter just as much for eviction even though they sit early in
+// The two pod_* stages are the natural end of a monitored target's lifecycle,
+// and a host-network skip is a permanent intentional capture outcome. The other
+// two matter just as much for eviction even though they sit early in
 // the funnel: a pod rejected by the discovery filter or one whose env-var
 // inspection failed is never added to PodArgsByNameMap, so
 // handlePodDeleteEvent bails before it can mark the target pod_stopped.
@@ -481,7 +493,7 @@ func (t *CoverageTracker) ObserveByUID(podUID string, stage CoverageStage, reaso
 // monitored pods out of the cap.
 func isTerminalStage(stage CoverageStage) bool {
 	switch stage {
-	case CoveragePodStopped, CoveragePodFailed,
+	case CoveragePodStopped, CoveragePodFailed, CoverageHostNetworkSkipped,
 		CoverageDiscoveryFilterRejected, CoveragePodConfigurationFailed:
 		return true
 	default:
