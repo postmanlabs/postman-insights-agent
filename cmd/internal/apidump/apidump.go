@@ -330,7 +330,7 @@ func apidumpRunInternal(_ *cobra.Command, _ []string) error {
 		DockerExtensionMode:     dockerExtensionMode,
 		HealthCheckPort:         healthCheckPort,
 		DropNginxTraffic:        viper.GetBool("drop-nginx-traffic"),
-		OnHostNetwork:           hostNetwork == ebpf.OnHostNetwork,
+		OnHostNetwork:           skipForHostNetwork(ebpf.InKubernetes(), hostNetwork),
 
 		// TODO: remove the SendWitnessPayloads flag once all existing users are migrated to new flag.
 		ReproMode: commonApidumpFlags.EnableReproMode || commonApidumpFlags.SendWitnessPayloads,
@@ -372,6 +372,12 @@ var Cmd = &cobra.Command{
 	SilenceUsage: true,
 	Args:         cobra.ExactArgs(0),
 	RunE:         apidumpRunWithoutAbnormalExit,
+}
+
+// skipForHostNetwork reports whether to capture nothing because the pod is on
+// the node's network. Outside Kubernetes, capturing the host is the point.
+func skipForHostNetwork(inKubernetes bool, hostNetwork ebpf.HostNetwork) bool {
+	return inKubernetes && hostNetwork == ebpf.OnHostNetwork
 }
 
 func init() {
