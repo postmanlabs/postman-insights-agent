@@ -93,6 +93,12 @@ type h2State struct {
 	headerBlock      []byte
 	headersStreamID  uint32
 	headersEndStream bool
+	// headersStart is when the block's HEADERS frame started to arrive.
+	headersStart time.Time
+
+	// frameStart is when the first byte of the frame at the front of pending
+	// was read.
+	frameStart time.Time
 
 	// Per-stream state, keyed by stream ID.
 	streams map[uint32]*h2Stream
@@ -187,6 +193,9 @@ func (s *h2State) Desynced() bool {
 
 // h2Stream accumulates pseudo-headers + body for a single HTTP/2 stream.
 type h2Stream struct {
+	// start is when the message's first headers were read.
+	start time.Time
+
 	// Pseudo-headers extracted from HEADERS.
 	method    string
 	path      string
@@ -469,7 +478,11 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) (out []akine
 		}
 	}()
 
+	if len(s.pending) == 0 {
+		s.frameStart = now
+	}
 	s.pending = append(s.pending, data...)
+	buffered := len(s.pending)
 
 	// Peer direction (the one that does NOT carry the client preface, e.g. the
 	// server's SETTINGS side) picks up a connection roll lazily: when it sees
@@ -482,6 +495,10 @@ func (s *h2State) feed(data []byte, now time.Time, ifaceTag string) (out []akine
 	}
 
 	for {
+		// Whatever follows a carried-over frame arrived with this read.
+		if len(s.pending) < buffered {
+			s.frameStart = now
+		}
 		if s.skipBytes > 0 {
 			if pnt, ok := s.discardSkipped(now, ifaceTag); ok {
 				out = append(out, pnt)
@@ -622,6 +639,7 @@ func (s *h2State) handleHeaders(flags uint8, streamID uint32, payload []byte, no
 
 	s.headerBlock = append(s.headerBlock[:0], payload...)
 	s.headersStreamID = streamID
+	s.headersStart = s.frameStart
 	s.headersEndStream = flags&h2FlagEndStream != 0
 	s.continuationFrames = 0
 	if len(s.headerBlock) > h2MaxHeaderBlockBytes {
@@ -673,6 +691,10 @@ func (s *h2State) finalizeHeaderBlock(now time.Time, ifaceTag string) (akinet.Pa
 		st = &h2Stream{header: http.Header{}}
 	}
 	st.lastActive = s.frames
+	// An interim response such as 100 Continue is not the start of the response.
+	if isNew || (st.status >= 100 && st.status < 200) {
+		st.start = s.headersStart
+	}
 	s.hpack.SetEmitEnabled(st.headerBytes < h2MaxStreamHeaderBytes)
 	s.hpack.SetEmitFunc(func(f hpack.HeaderField) {
 		s.retainHeader(st, f)
@@ -896,7 +918,7 @@ func (s *h2State) emit(st *h2Stream, streamID uint32, now time.Time, ifaceTag st
 	pnt := akinet.ParsedNetworkTraffic{
 		Interface:         ifaceTag,
 		TransportSecurity: akinet.TransportSecurityTLS,
-		ObservationTime:   now,
+		ObservationTime:   st.start,
 		FinalPacketTime:   now,
 	}
 

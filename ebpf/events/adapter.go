@@ -370,9 +370,9 @@ func (a *Adapter) Feed(ev *SSLEvent, monoEpoch time.Time) {
 		return
 	}
 
-	// Mark the start of a new message: when there are no buffered bytes for an
-	// in-progress message, this event carries the first byte of the next one.
-	if st.pending.Len() == 0 {
+	// This event starts a new message only if none is in progress: drain clears
+	// pending once the parser has taken the bytes.
+	if st.parser == nil && st.pending.Len() == 0 {
 		st.msgStart = ev.Time(monoEpoch)
 	}
 

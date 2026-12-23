@@ -212,15 +212,27 @@ func (w *witnessWithInfo) computeProcessingLatency(stats *capturestats.Stats, is
 
 	// Processing latency is the time from the last packet of the request,
 	// to the first packet of the response.
-	var requestEnd, responseStart, responseEnd time.Time
+	var requestStart, requestEnd, responseStart, responseEnd time.Time
 	if w.isRequest {
+		requestStart = w.observationTime
 		requestEnd = w.finalPacketTime
 		responseStart = t.ObservationTime
 		responseEnd = t.FinalPacketTime
 	} else {
+		requestStart = t.ObservationTime
 		requestEnd = t.FinalPacketTime
 		responseStart = w.observationTime
 		responseEnd = w.finalPacketTime
+	}
+
+	// A server may answer before the request ends, and the back end drops
+	// witnesses without a positive latency. A response older than its request
+	// is a mispairing, and stays negative.
+	if isTLS(t) && !responseStart.Before(requestStart) && !responseStart.After(requestEnd) {
+		responseStart = requestEnd.Add(time.Microsecond)
+		if responseEnd.Before(responseStart) {
+			responseEnd = responseStart
+		}
 	}
 
 	// Recorded before the zero-value guard below: a missing timestamp should
