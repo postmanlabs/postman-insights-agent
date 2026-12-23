@@ -30,7 +30,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/akitasoftware/akita-libs/akinet"
@@ -208,16 +207,6 @@ func NewNodeCollector(cfg NodeCollectorConfig) (*NodeCollector, error) {
 		}
 	}
 	return nc, nil
-}
-
-// netnsInodeAt returns the inode of the network namespace at path (a
-// /proc/<pid>/ns/net), or 0.
-func netnsInodeAt(path string) uint64 {
-	var st syscall.Stat_t
-	if err := syscall.Stat(path, &st); err != nil {
-		return 0
-	}
-	return st.Ino
 }
 
 // jvmNetns returns the network namespace inode of p, or 0.

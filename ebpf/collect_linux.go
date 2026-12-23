@@ -5,8 +5,6 @@ package ebpf
 import (
 	"context"
 	"fmt"
-	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -70,7 +68,7 @@ func Start(load LoadArgs) (*Capture, error) {
 	inKubernetes := InKubernetes()
 	hostNetwork := HostNetworkUnknown
 	if inKubernetes {
-		hostNetwork = podHostNetwork(c.javaNetns)
+		hostNetwork = PodHostNetwork(hostNetworkInput(c.javaNetns))
 	}
 	netns, reason := StandaloneScope(inKubernetes, c.javaNetns, hostNetwork)
 	if reason == skipHostNetworkUnknown {
@@ -117,21 +115,6 @@ func Start(load LoadArgs) (*Capture, error) {
 		return nil, fmt.Errorf("ebpf: new reader: %w", err)
 	}
 	return c, nil
-}
-
-// podHostNetwork tells whether the agent's pod, whose network namespace is
-// ownNetns, is on the node's network.
-func podHostNetwork(ownNetns uint64) HostNetwork {
-	// Kernel threads are visible only in the root PID namespace; PID 2 is
-	// kthreadd there.
-	comm, err := os.ReadFile("/proc/2/comm")
-	return PodHostNetwork(HostNetworkInput{
-		PodIP:            os.Getenv("POSTMAN_K8S_POD_IP"),
-		HostIP:           os.Getenv("POSTMAN_K8S_HOST_IP"),
-		OwnNetns:         ownNetns,
-		InitNetns:        netnsInodeAt("/proc/1/ns/net"),
-		RootPIDNamespace: err == nil && strings.TrimSpace(string(comm)) == "kthreadd",
-	})
 }
 
 // Libraries returns the TLS libraries c captures from.

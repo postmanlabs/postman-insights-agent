@@ -328,8 +328,8 @@ func readNetnsInode(pid int) (uint64, error) {
 	// is where BPF-emitted root-namespace PIDs live. Fall back to /proc when
 	// /host/proc/self is absent (running outside a DaemonSet).
 	procRoot := "/proc"
-	if _, err := os.Stat("/host/proc/self"); err == nil {
-		procRoot = "/host/proc"
+	if _, err := os.Stat(ebpf.HostProcRoot + "/self"); err == nil {
+		procRoot = ebpf.HostProcRoot
 	}
 	path := fmt.Sprintf("%s/%d/ns/net", procRoot, pid)
 	var st syscall.Stat_t

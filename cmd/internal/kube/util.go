@@ -340,7 +340,7 @@ type httpsCaptureHostPath struct {
 // BPF objects, so it needs no bpffs (/sys/fs/bpf).
 var httpsCaptureHostPaths = []httpsCaptureHostPath{
 	{volume: "sys-kernel-debug", hostPath: "/sys/kernel/debug", mountPath: "/sys/kernel/debug", readOnly: true},
-	{volume: "host-proc", hostPath: "/proc", mountPath: "/host/proc", readOnly: true},
+	{volume: "host-proc", hostPath: "/proc", mountPath: ebpf.HostProcRoot, readOnly: true},
 }
 
 // injectedSidecar returns the sidecar for opts as injected into a pod:
