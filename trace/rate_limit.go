@@ -2,12 +2,12 @@ package trace
 
 import (
 	"math/rand"
+	"net/http"
 	"sync"
 	"time"
 
 	"github.com/akitasoftware/akita-libs/akinet"
 	"github.com/akitasoftware/akita-libs/client_telemetry"
-	"github.com/google/uuid"
 	"github.com/postmanlabs/postman-insights-agent/capturestats"
 	"github.com/postmanlabs/postman-insights-agent/printer"
 	"github.com/spf13/viper"
@@ -33,10 +33,11 @@ const (
 // Every other map here is bounded by the admit budget: RequestArrivalTimes and
 // ActiveRequestStreams only ever hold admitted requests, ExpiredRequestKeys is
 // populated from RequestArrivalTimes, and SeenRequestStreams holds the streams
-// of admitted requests. RateLimitedRequestKeys is different -- it gets an entry
-// per rejection, retained for RateLimitMaxDuration (10 minutes by default), so
-// on a workload where rate limiting rejects most traffic its size is
-// rejection-rate x 10 minutes with no ceiling.
+// of admitted requests; held responses have caps of their own.
+// RateLimitedRequestKeys is different -- it gets an entry per rejection,
+// retained for RateLimitMaxDuration (10 minutes by default), so on a workload
+// where rate limiting rejects most traffic its size is rejection-rate x 10
+// minutes with no ceiling.
 //
 // That costs twice over. The obvious cost is memory, which for an agent under a
 // DaemonSet memory limit ends in an OOM kill. The sharper one is that
@@ -236,6 +237,10 @@ type rateLimitCollector struct {
 	// Map of unmatched request arrival times
 	RequestArrivalTimes map[requestKey]time.Time
 
+	// Responses still waiting for their request. A server that replies before
+	// reading the whole request completes the response first.
+	heldResponses *heldResponses
+
 	// Recent rejected and expired request keys let us attribute an unmatched
 	// response when its exact key is still known. Both maps are pruned on epoch
 	// boundaries, so they cannot grow without bound.
@@ -290,6 +295,7 @@ func (r *SharedRateLimit) NewCollector(next Collector, packetCounts PacketCountC
 		RateLimit:              r,
 		NextCollector:          next,
 		RequestArrivalTimes:    make(map[requestKey]time.Time),
+		heldResponses:          newHeldResponses(),
 		RateLimitedRequestKeys: make(map[requestKey]time.Time),
 		ExpiredRequestKeys:     make(map[requestKey]time.Time),
 		ActiveRequestStreams:   make(map[string]uint64),
@@ -318,6 +324,8 @@ func (r *SharedRateLimit) onCollectorClose(closed *rateLimitCollector) {
 }
 
 func (r *rateLimitCollector) Process(pnt akinet.ParsedNetworkTraffic) error {
+	r.dropHeldResponses(time.Now().Add(-heldResponseTimeout))
+
 	switch c := pnt.Content.(type) {
 	case akinet.HTTPRequest:
 		r.connectionContext.observeRequest(pnt, r.collectorID)
@@ -325,15 +333,16 @@ func (r *rateLimitCollector) Process(pnt akinet.ParsedNetworkTraffic) error {
 			// Collect request and the matching response as well.
 			r.NextCollector.Process(pnt)
 			key := requestKey{c.StreamID.String(), c.Seq}
-			if _, alreadyTracked := r.RequestArrivalTimes[key]; !alreadyTracked {
-				r.ActiveRequestStreams[key.StreamID] += 1
-			}
-			r.RequestArrivalTimes[key] = pnt.ObservationTime
 			// Wall clock, not pnt.ObservationTime, so a zero or skewed packet
 			// timestamp (see capturestats.ZeroValuePacketTimestamp) cannot make
 			// this entry instantly prunable and silently restore the
 			// misattribution it exists to prevent.
 			r.SeenRequestStreams[key.StreamID] = time.Now()
+			if held, ok := r.heldResponses.take(key); ok {
+				r.NextCollector.Process(afterRequest(held.pnt, pnt))
+			} else {
+				r.trackRequest(key, pnt.ObservationTime)
+			}
 		} else {
 			key := requestKey{c.StreamID.String(), c.Seq}
 			// Above the cap, drop the rejection record rather than the packet
@@ -343,8 +352,12 @@ func (r *rateLimitCollector) Process(pnt akinet.ParsedNetworkTraffic) error {
 			// (active_request_stream, request_seen_same_stream, or
 			// response_first) instead of the exact rate_limited one, so
 			// response_dropped_no_matching_request_rate_limited undercounts by
-			// however much this counter reports.
-			if len(r.RateLimitedRequestKeys) < rateLimitedRequestKeysMaxEntries {
+			// however much this counter reports. Over TLS, that response also
+			// takes room among the held responses until it is dropped.
+			if held, ok := r.heldResponses.take(key); ok {
+				held.countReason = r.stats.IncrResponsesDroppedNoMatchingRequestRateLimited
+				r.dropResponse(held)
+			} else if len(r.RateLimitedRequestKeys) < rateLimitedRequestKeysMaxEntries {
 				r.RateLimitedRequestKeys[key] = time.Now()
 			} else {
 				r.stats.IncrRateLimitedRequestKeysCapacityEvicted()
@@ -367,13 +380,7 @@ func (r *rateLimitCollector) Process(pnt akinet.ParsedNetworkTraffic) error {
 			r.removeActiveRequestStream(key.StreamID)
 			r.NextCollector.Process(pnt)
 		} else {
-			// We parsed this response but are throwing it away, because we cannot
-			// match it to a request we admitted. Its request has already gone
-			// downstream, so this becomes a witness with no response half, which
-			// the back end drops as missing_status_code.
-			//
-			r.stats.IncrResponsesDroppedNoMatchingRequest()
-			r.recordUnmatchedResponse(pnt, key, c.StreamID)
+			r.handleUnmatchedResponse(pnt, key)
 		}
 	default:
 		if r.RateLimit.AllowOther() {
@@ -395,7 +402,15 @@ func (r *rateLimitCollector) Process(pnt akinet.ParsedNetworkTraffic) error {
 func (r *rateLimitCollector) Close() error {
 	// Remove self from future epoch updates
 	r.RateLimit.onCollectorClose(r)
+	r.dropHeldResponses(time.Now())
 	return r.NextCollector.Close()
+}
+
+func (r *rateLimitCollector) trackRequest(key requestKey, arrival time.Time) {
+	if _, alreadyTracked := r.RequestArrivalTimes[key]; !alreadyTracked {
+		r.ActiveRequestStreams[key.StreamID] += 1
+	}
+	r.RequestArrivalTimes[key] = arrival
 }
 
 // expire requests that came in before the threshold value
@@ -430,28 +445,85 @@ func (r *rateLimitCollector) expireRequests(threshold time.Time) {
 	printer.Debugf("Expired %v old requests\n", expired)
 }
 
-func (r *rateLimitCollector) recordUnmatchedResponse(pnt akinet.ParsedNetworkTraffic, key requestKey, streamID uuid.UUID) {
-	// Publish the drop against its stream before classifying it. This is the
-	// companion evidence a witness expiring unpaired later looks up (see
-	// ConnectionContextTracker.classifyPairExpiries), and it is recorded for
-	// every unmatched response regardless of which bucket below claims it: a
-	// response explained by an exact rejection record was still captured and then
-	// discarded before it could complete a pair.
-	r.connectionContext.observeUnmatchedResponse(streamID)
+// handleUnmatchedResponse drops a response whose request we know we rejected or
+// gave up on. It holds any other final response captured by eBPF, in case its
+// request is still to come.
+func (r *rateLimitCollector) handleUnmatchedResponse(pnt akinet.ParsedNetworkTraffic, key requestKey) {
+	h := heldResponse{key: key, pnt: pnt, heldAt: time.Now()}
 
 	if _, ok := r.RateLimitedRequestKeys[key]; ok {
 		delete(r.RateLimitedRequestKeys, key)
-		r.stats.IncrResponsesDroppedNoMatchingRequestRateLimited()
+		h.countReason = r.stats.IncrResponsesDroppedNoMatchingRequestRateLimited
+		r.dropResponse(h)
 		return
 	}
 	if _, ok := r.ExpiredRequestKeys[key]; ok {
 		delete(r.ExpiredRequestKeys, key)
-		r.stats.IncrResponsesDroppedNoMatchingRequestExpired()
+		h.countReason = r.stats.IncrResponsesDroppedNoMatchingRequestExpired
+		r.dropResponse(h)
 		return
 	}
-	if r.ActiveRequestStreams[key.StreamID] > 0 {
-		r.stats.IncrResponsesDroppedNoMatchingRequestActiveRequestStream()
+
+	// Classified now, while the maps and the tracker describe the moment the
+	// response arrived; counted only if it is eventually dropped.
+	h.countReason = r.unmatchedResponseReason(pnt, key)
+
+	// An interim response, such as 100 Continue, takes its request's key but is
+	// not the answer to it.
+	status := pnt.Content.(akinet.HTTPResponse).StatusCode
+	if status >= 100 && status < 200 && status != http.StatusSwitchingProtocols {
+		r.dropResponse(h)
 		return
+	}
+
+	// Only eBPF, which captures the TLS traffic, pairs by order, so its keys go
+	// wrong only when a message is lost. Pipelined requests in packet capture can
+	// share a key, so a response held there could be passed on as the answer to
+	// another request.
+	if pnt.TransportSecurity != akinet.TransportSecurityTLS {
+		r.dropResponse(h)
+		return
+	}
+
+	replaced, crowdedOut := r.heldResponses.add(h)
+	for _, old := range replaced {
+		r.dropResponse(old)
+	}
+	for _, old := range crowdedOut {
+		r.stats.IncrHeldResponsesCapacityEvicted()
+		r.dropResponse(old)
+	}
+}
+
+// dropResponse throws away a response that could not be matched to a request we
+// admitted. If its request has already gone downstream, that becomes a witness
+// with no response half, which the back end drops as missing_status_code.
+func (r *rateLimitCollector) dropResponse(h heldResponse) {
+	// Publish the drop against its stream. This is the companion evidence a
+	// witness expiring unpaired later looks up (see
+	// ConnectionContextTracker.classifyPairExpiries), and it is recorded for
+	// every dropped response regardless of the reason counted below.
+	r.connectionContext.observeUnmatchedResponse(h.pnt.Content.(akinet.HTTPResponse).StreamID)
+	r.stats.IncrResponsesDroppedNoMatchingRequest()
+	h.countReason()
+}
+
+// dropHeldResponses gives up on responses held since before the cutoff.
+func (r *rateLimitCollector) dropHeldResponses(cutoff time.Time) {
+	for {
+		h, ok := r.heldResponses.takeOldestBefore(cutoff)
+		if !ok {
+			return
+		}
+		r.dropResponse(h)
+	}
+}
+
+// unmatchedResponseReason returns the counter for why a response with no
+// rejection or expiry record has no request.
+func (r *rateLimitCollector) unmatchedResponseReason(pnt akinet.ParsedNetworkTraffic, key requestKey) func() {
+	if r.ActiveRequestStreams[key.StreamID] > 0 {
+		return r.stats.IncrResponsesDroppedNoMatchingRequestActiveRequestStream
 	}
 	// Checked before the connection-context classifier because it is the
 	// stronger claim: a TCP stream identifies one connection, while the
@@ -461,25 +533,24 @@ func (r *rateLimitCollector) recordUnmatchedResponse(pnt akinet.ParsedNetworkTra
 	// was captured and the two keys disagree, which is what
 	// response_first would otherwise have denied.
 	if _, ok := r.SeenRequestStreams[key.StreamID]; ok {
-		r.stats.IncrResponsesDroppedNoMatchingRequestRequestSeenSameStream()
-		return
+		return r.stats.IncrResponsesDroppedNoMatchingRequestRequestSeenSameStream
 	}
 	switch r.connectionContext.classifyResponse(pnt, r.collectorID) {
 	case unmatchedResponseContextResponseFirst:
-		r.stats.IncrResponsesDroppedNoMatchingRequestResponseFirst()
+		return r.stats.IncrResponsesDroppedNoMatchingRequestResponseFirst
 	case unmatchedResponseContextRequestSeenLocalCollector:
-		r.stats.IncrResponsesDroppedNoMatchingRequestRequestSeenLocalCollector()
+		return r.stats.IncrResponsesDroppedNoMatchingRequestRequestSeenLocalCollector
 	case unmatchedResponseContextRequestSeenOtherCollector:
-		r.stats.IncrResponsesDroppedNoMatchingRequestRequestSeenOtherCollector()
+		return r.stats.IncrResponsesDroppedNoMatchingRequestRequestSeenOtherCollector
 	case unmatchedResponseContextKeyInvalid:
-		r.stats.IncrResponsesDroppedNoMatchingRequestContextKeyInvalid()
+		return r.stats.IncrResponsesDroppedNoMatchingRequestContextKeyInvalid
 	case unmatchedResponseContextTrackerUnavailable:
-		r.stats.IncrResponsesDroppedNoMatchingRequestContextUnavailable()
+		return r.stats.IncrResponsesDroppedNoMatchingRequestContextUnavailable
 	default:
 		// Only unmatchedResponseContextUnknown reaches here, which
 		// classifyResponse no longer returns. Kept as a backstop so a reason
 		// added there without a case here is counted rather than dropped.
-		r.stats.IncrResponsesDroppedNoMatchingRequestUnknown()
+		return r.stats.IncrResponsesDroppedNoMatchingRequestUnknown
 	}
 }
 

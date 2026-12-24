@@ -13,8 +13,9 @@ import (
 )
 
 // Set POSTMAN_INSIGHTS_AGENT_CAPTURE_DIAGNOSTICS=false to suppress the capture
-// diagnostics line. It is on by default: one line per telemetry interval, which
-// defaults to five minutes, so twelve lines an hour per monitored pod.
+// diagnostics lines. They are on by default: one line per telemetry interval,
+// which defaults to five minutes, and a second one with HTTPS capture, so up to
+// twenty-four lines an hour per monitored pod.
 const captureDiagnosticsEnvVar = "POSTMAN_INSIGHTS_AGENT_CAPTURE_DIAGNOSTICS"
 
 func captureDiagnosticsEnabled() bool {
@@ -65,6 +66,53 @@ func (a *apidump) logCaptureDiagnostics() {
 		a.captureStats,
 		a.dumpSummary.PrefilterSummary,
 		a.dumpSummary.FilterSummary,
+	)
+
+	if a.ebpfCaptureStats != nil {
+		logHTTPSCaptureDiagnostics(
+			akid.String(a.ClientID),
+			pod,
+			akid.String(a.backendSvc),
+			a.ebpfCaptureStats,
+			a.dumpSummary.HTTPSPrefilterSummary,
+			a.dumpSummary.HTTPSSummary,
+		)
+	}
+}
+
+// logHTTPSCaptureDiagnostics writes the counters of the HTTPS collector chain,
+// leaving out those only packet capture updates.
+func logHTTPSCaptureDiagnostics(clientID, podName, serviceID string, stats *capturestats.Stats, prefilter, postfilter *trace.PacketCounter) {
+	snap := stats.Snapshot()
+
+	printer.Stderr.Infof(
+		"HTTPS capture diagnostics: client=%s pod=%s service=%s "+
+			"chain[filtered_req=%d filtered_resp=%d sampled_out_req=%d sampled_out_resp=%d "+
+			"outbound_req=%d outbound_resp=%d resp_no_request=%d resp_rate_limited=%d] "+
+			"pair[ok=%d req_only=%d resp_only=%d same_dir_merge=%d parse_failed=%d] "+
+			"rl_keys[cap_evicted=%d] "+
+			"held_resp[cap_evicted=%d] "+
+			"neg_latency[sub_ms=%d sub_s=%d over_s=%d]%s\n",
+		clientID, podName, serviceID,
+		snap.RequestsFiltered,
+		snap.ResponsesFiltered,
+		snap.RequestsSampledOut,
+		snap.ResponsesSampledOut,
+		snap.RequestsDroppedOutbound,
+		snap.ResponsesDroppedOutbound,
+		snap.ResponsesDroppedNoMatchingRequest,
+		snap.ResponsesDroppedNoMatchingRequestRateLimited,
+		snap.WitnessesPaired,
+		snap.UnpairedRequestsFlushed,
+		snap.UnpairedResponsesFlushed,
+		snap.SameDirectionMerges,
+		snap.WitnessParseFailed,
+		snap.RateLimitedRequestKeysCapacityEvicted,
+		snap.HeldResponsesCapacityEvicted,
+		snap.NegativeLatencyUnder1ms,
+		snap.NegativeLatencyUnder1s,
+		snap.NegativeLatencyOver1s,
+		formatFilterCounts(prefilter, postfilter),
 	)
 }
 

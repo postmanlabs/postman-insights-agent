@@ -109,6 +109,7 @@ func TestTelemetryWorkerFinalizationIncludesLateCaptureMetrics(t *testing.T) {
 	a.captureStats.IncrRequestsRateLimited()
 	a.captureStats.AddRequestKeysExpired(2)
 	a.captureStats.IncrRateLimitedRequestKeysCapacityEvicted()
+	a.captureStats.IncrHeldResponsesCapacityEvicted()
 	a.captureStats.IncrRequestsFiltered()
 	a.captureStats.IncrResponsesFiltered()
 	a.captureStats.IncrRequestsSampledOut()
@@ -157,6 +158,7 @@ func TestTelemetryWorkerFinalizationIncludesLateCaptureMetrics(t *testing.T) {
 		t.Fatalf("pcap_rate_limited_request_keys_capacity_evicted = %d, want 1", reported["pcap_rate_limited_request_keys_capacity_evicted"])
 	}
 	for _, event := range []string{
+		"pcap_held_response_capacity_evicted",
 		"pcap_request_filtered", "pcap_response_filtered",
 		"pcap_request_sampled_out", "pcap_response_sampled_out",
 		"pcap_request_dropped_outbound", "pcap_response_dropped_outbound",
