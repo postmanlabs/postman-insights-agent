@@ -6,7 +6,7 @@ Guidance for Claude Code (and other AI coding agents) when working in this repos
 
 This is the **Postman Insights Agent** - an open-source Go CLI that captures HTTP traffic from network interfaces (via libpcap) and, on Linux, decrypted HTTPS traffic (via eBPF, see `docs/https-capture-design.md`), parses/witnesses requests and responses, and ships them to the Postman Insights backend so users can see endpoints, errors, latency, and volume in Postman.
 
-- **Language:** Go (see `go.mod` - `go 1.25.0`, toolchain `go1.25.11`).
+- **Language:** Go (see `go.mod` - `go 1.27.0`, toolchain `go1.27.3`).
 - **Module:** `github.com/postmanlabs/postman-insights-agent`
 - **Entry point:** `main.go` → `cmd.Execute()` (Cobra-based CLI).
 - **Binary name:** `postman-insights-agent`
@@ -18,7 +18,7 @@ Note: This open-source repo does **not** include type/format inference. That fun
 ## Build, test, run
 
 System prerequisites:
-- Go 1.25 (repo pins `go1.25.0` / toolchain `go1.25.11`).
+- Go 1.27 (repo pins `go1.27.0` / toolchain `go1.27.3`).
 - `libpcap`
   - macOS: `brew install libpcap`
   - Debian/Ubuntu: `apt-get install libpcap-dev`
@@ -93,7 +93,7 @@ Other:
 - `java-agent/` - the Postman Insights Java agent (Gradle; see its README), whose frames `ebpf/` reads.
 - `test/e2e/` - end-to-end tests for HTTPS capture, in kind or any cluster (`deploy-java-service.sh`, `SERVICE-TEST-GUIDE.md`; test apps in `apps/`).
 - `deployment/` - Go package (`package deployment`) for deployment-environment detection (EC2, ECS, k8s, etc.).
-- `build-scripts/` - Dockerfiles and build helpers: `Dockerfile` (static binary, `golang:1.25-alpine`; Alpine's libpcap has no D-Bus dependency), `Dockerfile.ebpf` (eBPF image with the Java capture files), `Dockerfile.ebpf-bin` (static eBPF binary), `Dockerfile.dev` + `dev-container.sh` (eBPF dev container), `java-capture-files.sh` (builds the Java agent jar and attach helper under the names the agent loads; release images use it too).
+- `build-scripts/` - Dockerfiles and build helpers: `Dockerfile` (static binary, `golang:1.27-alpine`; Alpine's libpcap has no D-Bus dependency), `Dockerfile.ebpf` (eBPF image with the Java capture files), `Dockerfile.ebpf-bin` (static eBPF binary), `Dockerfile.dev` + `dev-container.sh` (eBPF dev container), `java-capture-files.sh` (builds the Java agent jar and attach helper under the names the agent loads; release images use it too).
 - `ci/` - CI-environment detection (Go package).
 
 ## CLI surface (high level)

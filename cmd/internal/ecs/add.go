@@ -211,7 +211,7 @@ func getProfileState(wf *AddWorkflow) (nextState optionals.Optional[AddWorkflowS
 		wf.awsProfile = awsProfileFlag
 		if err = wf.createConfig(); err != nil {
 			if errors.Is(err, NoSuchProfileError) {
-				printer.Errorf("The AWS credentials file does not have profile %q. The error from the AWS library is shown below.\n")
+				printer.Errorf("The AWS credentials file does not have profile %q. The error from the AWS library is shown below.\n", wf.awsProfile)
 			}
 			return awf_error(errors.Wrap(err, "Error loading AWS credentials"))
 		}
@@ -997,7 +997,7 @@ func updateServiceState(wf *AddWorkflow) (nextState optionals.Optional[AddWorkfl
 		if err != nil {
 			printer.Warningf("The ECS service %q was not successfully updated, but a new task definition has been registered.\n",
 				wf.ecsService)
-			printer.Infof("You should visit the AWS console and either update the service to the task definition \"%s:%s\", or delete that version of the task definition.\n",
+			printer.Infof("You should visit the AWS console and either update the service to the task definition \"%s:%d\", or delete that version of the task definition.\n",
 				wf.ecsTaskDefinitionFamily, wf.ecsTaskDefinition.Revision)
 		}
 	}()
@@ -1059,7 +1059,7 @@ func waitForRestartState(wf *AddWorkflow) (nextState optionals.Optional[AddWorkf
 	deploymentID, deployment, err := wf.GetDeploymentMatchingTask(wf.ecsServiceARN)
 	if err != nil {
 		if errors.Is(err, noDeploymentFound) {
-			printer.Errorf("Could not locate a deployment for the new task definition \"%s:%s\" (%s).\n",
+			printer.Errorf("Could not locate a deployment for the new task definition \"%s:%d\" (%s).\n",
 				wf.ecsTaskDefinitionFamily,
 				wf.ecsTaskDefinition.Revision,
 				wf.ecsTaskDefinitionARN)
@@ -1103,7 +1103,7 @@ func waitForRestartState(wf *AddWorkflow) (nextState optionals.Optional[AddWorkf
 		printer.Errorf("Deployment of the new task definition failed. The reason given by AWS is: %q",
 			aws.ToString(deployment.RolloutStateReason))
 		// TODO: guide the user through this?
-		printer.Infof("You can use the AWS web console to delete the task definition \"%s:%s\". The previous task definition should still be in use.\n",
+		printer.Infof("You can use the AWS web console to delete the task definition \"%s:%d\". The previous task definition should still be in use.\n",
 			wf.ecsTaskDefinitionFamily, wf.ecsTaskDefinition.Revision)
 		return awf_error(errors.Errorf("The modified task failed to deploy. Please contact %s for assistance.", consts.SupportEmail))
 	}
