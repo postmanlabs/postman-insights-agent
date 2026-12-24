@@ -14,7 +14,7 @@
 #
 # published-daemonset-ebpf.yaml is a copy of
 # insights-agent-pkg-manager/install_scripts/postman-insights-agent-daemonset-ebpf.yaml
-# (last changed there in 8a1b768); keep it in step with that file.
+# (last changed there in 9cac62b); keep it in step with that file.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
