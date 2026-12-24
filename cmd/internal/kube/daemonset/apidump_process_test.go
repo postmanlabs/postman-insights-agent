@@ -10,6 +10,29 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
+func TestPodOnHostNetwork_NetnsComparisonOrPodSpec(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		podNetns, hostNetns uint64
+		podSpecHostNetwork  bool
+		want                bool
+	}{
+		{name: "sameNonzeroNetns_ReturnsTrue", podNetns: 100, hostNetns: 100, want: true},
+		{name: "unknownPodNetns_ReturnsFalse", hostNetns: 100},
+		{name: "unknownHostNetns_ReturnsFalse", podNetns: 100},
+		{name: "bothNetnsUnknown_ReturnsFalse"},
+		{name: "differentNetns_ReturnsFalse", podNetns: 100, hostNetns: 101},
+		{name: "podSpecHostNetworkTrue_NetnsUnknown_ReturnsTrue", podSpecHostNetwork: true, want: true},
+		{name: "podSpecHostNetworkTrue_NetnsDiffer_ReturnsTrue", podNetns: 100, hostNetns: 101, podSpecHostNetwork: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := podOnHostNetwork(tc.podNetns, tc.hostNetns, tc.podSpecHostNetwork); got != tc.want {
+				t.Fatalf("podOnHostNetwork(%d, %d, %t) = %t, want %t", tc.podNetns, tc.hostNetns, tc.podSpecHostNetwork, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestStartApiDumpProcess_WorkspaceCooldownActive_EndsPodAsWorkspaceNotLinked(t *testing.T) {
 	const workspaceID, systemEnv = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
 	key := rest.WorkspaceCooldownKey(workspaceID, systemEnv)

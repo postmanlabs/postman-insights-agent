@@ -293,6 +293,13 @@ func apidumpRunInternal(_ *cobra.Command, _ []string) error {
 	// With no library to capture, HTTPS capture is off: decided here, once.
 	httpsEnabled, httpsLibrarySet := ebpf.HTTPSCaptureFromFlags(enableHTTPSCapture, httpsLibraries)
 
+	hostNetwork := ebpf.PodHostNetwork(ebpf.CurrentHostNetworkInput())
+	if ebpf.InKubernetes() && hostNetwork == ebpf.HostNetworkUnknown {
+		printer.Stderr.Warningf("apidump: POSTMAN_K8S_POD_IP/POSTMAN_K8S_HOST_IP not set, so a host-network pod can't be detected here; " +
+			"its traffic may be captured and uploaded as if it were this pod's. Regenerate this manifest with a current " +
+			"kube inject/helm-fragment/tf-fragment to set them.\n")
+	}
+
 	args := apidump.Args{
 		ClientID:                telemetry.GetClientID(),
 		Domain:                  rest.Domain,
@@ -323,6 +330,7 @@ func apidumpRunInternal(_ *cobra.Command, _ []string) error {
 		DockerExtensionMode:     dockerExtensionMode,
 		HealthCheckPort:         healthCheckPort,
 		DropNginxTraffic:        viper.GetBool("drop-nginx-traffic"),
+		OnHostNetwork:           skipForHostNetwork(ebpf.InKubernetes(), hostNetwork),
 
 		// TODO: remove the SendWitnessPayloads flag once all existing users are migrated to new flag.
 		ReproMode: commonApidumpFlags.EnableReproMode || commonApidumpFlags.SendWitnessPayloads,
@@ -364,6 +372,12 @@ var Cmd = &cobra.Command{
 	SilenceUsage: true,
 	Args:         cobra.ExactArgs(0),
 	RunE:         apidumpRunWithoutAbnormalExit,
+}
+
+// skipForHostNetwork reports whether to capture nothing because the pod is on
+// the node's network. Outside Kubernetes, capturing the host is the point.
+func skipForHostNetwork(inKubernetes bool, hostNetwork ebpf.HostNetwork) bool {
+	return inKubernetes && hostNetwork == ebpf.OnHostNetwork
 }
 
 func init() {

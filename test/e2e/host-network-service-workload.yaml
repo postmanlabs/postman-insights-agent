@@ -1,0 +1,45 @@
+# Node.js HTTPS (:8443) and gRPC-TLS (:8446) service on the image's shared
+# libssl, running on the node's network (hostNetwork), to verify that a
+# confirmed host-network pod gets neither HTTPS nor pcap capture, while an
+# ordinary pod is unaffected.
+# A Deployment, not a bare Pod: in discovery mode the Insights agent captures
+# only pods of long-running controllers and skips standalone pods.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: host-network-service
+  namespace: test-apps
+  labels:
+    app: host-network-service
+spec:
+  replicas: 1
+  # The old pod is gone before the new one starts, so a deploy always sees
+  # one pod.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: host-network-service
+  template:
+    metadata:
+      labels:
+        app: host-network-service
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      containers:
+      - name: app
+        image: pia-node-service:test
+        imagePullPolicy: Never
+        command: ["node", "server.js"]
+        ports:
+        - containerPort: 8443
+        - containerPort: 8446
+        volumeMounts:
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+      volumes:
+      - name: tls
+        configMap:
+          name: test-apps-tls

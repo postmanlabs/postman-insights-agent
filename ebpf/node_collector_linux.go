@@ -30,7 +30,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/akitasoftware/akita-libs/akinet"
@@ -114,6 +113,10 @@ type NodeCollectorConfig struct {
 	// from the network namespaces of subscribed pods.
 	EnableJava bool
 
+	// HostNetns is the node's network-namespace inode, or 0 when unknown,
+	// supplied by the caller instead of read here.
+	HostNetns uint64
+
 	// DisableOpenSSL attaches no libssl uprobes, so only Java is captured.
 	DisableOpenSSL bool
 }
@@ -140,13 +143,14 @@ func NewNodeCollector(cfg NodeCollectorConfig) (*NodeCollector, error) {
 
 	// Without the node's own netns, a hostNetwork pod's netns cannot be told
 	// from a pod's own, so Java would capture, and control the JVMs of, every
-	// host-network workload as that pod's. Reading PID 1's needs SYS_PTRACE.
+	// host-network workload as that pod's. The caller reads it (needs
+	// SYS_PTRACE) and supplies it as cfg.HostNetns.
 	askedFor := Libraries{OpenSSL: !cfg.DisableOpenSSL, Java: cfg.EnableJava}
-	hostNetns := hostNetnsInode()
+	hostNetns := cfg.HostNetns
 	if cfg.EnableJava && hostNetns == 0 {
 		printer.Stderr.Warningf("ebpf: Java HTTPS capture is off: the node's network namespace " +
-			"(/proc/1/ns/net) cannot be read, so host-network pods cannot be told apart; " +
-			"the agent needs hostPID and the SYS_PTRACE capability\n")
+			"(/host/proc/1/ns/net, or /proc/1/ns/net without a host proc mount) cannot be read, " +
+			"so host-network pods cannot be told apart; the agent needs SYS_PTRACE\n")
 		cfg.EnableJava = false
 	}
 
@@ -203,23 +207,6 @@ func NewNodeCollector(cfg NodeCollectorConfig) (*NodeCollector, error) {
 		}
 	}
 	return nc, nil
-}
-
-// hostNetnsInode returns the network-namespace inode of PID 1 as the agent
-// sees it. With hostPID (the DaemonSet) that is the node's init, whose netns
-// hostNetwork pods share; in kind it is the node container's. Without hostPID
-// it is the agent pod's own netns, which is never a monitored pod's.
-// A variable for tests.
-var hostNetnsInode = func() uint64 { return netnsInodeAt("/proc/1/ns/net") }
-
-// netnsInodeAt returns the inode of the network namespace at path (a
-// /proc/<pid>/ns/net), or 0.
-func netnsInodeAt(path string) uint64 {
-	var st syscall.Stat_t
-	if err := syscall.Stat(path, &st); err != nil {
-		return 0
-	}
-	return st.Ino
 }
 
 // jvmNetns returns the network namespace inode of p, or 0.
