@@ -28,8 +28,10 @@ func fakeTmpRoot(t *testing.T, mode os.FileMode) (string, int) {
 	fd, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { unix.Close(fd) })
-	if _, err := unix.Openat2(fd, "tmp", &unix.OpenHow{Flags: unix.O_PATH, Resolve: unix.RESOLVE_IN_ROOT}); errors.Is(err, unix.ENOSYS) {
+	if probe, err := unix.Openat2(fd, "tmp", &unix.OpenHow{Flags: unix.O_PATH, Resolve: unix.RESOLVE_IN_ROOT}); errors.Is(err, unix.ENOSYS) {
 		t.Skip("openat2 is not available")
+	} else if err == nil {
+		unix.Close(probe)
 	}
 	return root, fd
 }

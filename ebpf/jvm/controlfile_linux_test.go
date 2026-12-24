@@ -35,8 +35,10 @@ func containerRoot(t *testing.T) (string, int) {
 	require.NoError(t, err)
 	t.Cleanup(func() { unix.Close(fd) })
 	// openat2 needs Linux 5.6.
-	if _, err := unix.Openat2(fd, "tmp", &unix.OpenHow{Flags: unix.O_PATH, Resolve: unix.RESOLVE_IN_ROOT}); errors.Is(err, unix.ENOSYS) {
+	if probe, err := unix.Openat2(fd, "tmp", &unix.OpenHow{Flags: unix.O_PATH, Resolve: unix.RESOLVE_IN_ROOT}); errors.Is(err, unix.ENOSYS) {
 		t.Skip("openat2 is not available")
+	} else if err == nil {
+		unix.Close(probe)
 	}
 	return root, fd
 }
