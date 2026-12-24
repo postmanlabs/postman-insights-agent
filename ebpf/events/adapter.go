@@ -790,7 +790,7 @@ func (a *Adapter) Close() {
 		}
 
 		if result := st.parser.Abort(); result != nil {
-			ReleaseBuffers(result)
+			result.ReleaseBuffers()
 		}
 		a.resetParser(st)
 	}
