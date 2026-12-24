@@ -31,11 +31,13 @@ type heldResponse struct {
 
 	// Records why the response had no request when it arrived.
 	countReason func()
+
+	// Set by heldResponses.add, so that removing takes off what adding counted.
+	size int64
 }
 
-// size counts the bytes holding the response keeps alive.
-func (h heldResponse) size() int64 {
-	r := h.pnt.Content.(akinet.HTTPResponse)
+// responseSize counts the bytes holding the response keeps alive.
+func responseSize(r akinet.HTTPResponse) int64 {
 	size := r.Body.Len()
 	for name, values := range r.Header {
 		for _, value := range values {
@@ -70,13 +72,15 @@ func (hs *heldResponses) add(h heldResponse) (replaced, crowdedOut []heldRespons
 	if old, ok := hs.take(h.key); ok {
 		replaced = append(replaced, old)
 	}
-	if h.size() > heldResponsesMaxBytes {
+	response := h.pnt.Content.(akinet.HTTPResponse)
+	h.size = responseSize(response)
+	if h.size > heldResponsesMaxBytes {
 		return replaced, append(crowdedOut, h)
 	}
 
-	h.pnt.Content = detachResponse(h.pnt.Content.(akinet.HTTPResponse))
+	h.pnt.Content = detachResponse(response)
 	hs.byKey[h.key] = hs.order.PushBack(h)
-	hs.bytes += h.size()
+	hs.bytes += h.size
 
 	for hs.order.Len() > heldResponsesMaxEntries || hs.bytes > heldResponsesMaxBytes {
 		crowdedOut = append(crowdedOut, hs.remove(hs.order.Front()))
@@ -103,7 +107,7 @@ func (hs *heldResponses) takeOldestBefore(cutoff time.Time) (heldResponse, bool)
 func (hs *heldResponses) remove(e *list.Element) heldResponse {
 	h := hs.order.Remove(e).(heldResponse)
 	delete(hs.byKey, h.key)
-	hs.bytes -= h.size()
+	hs.bytes -= h.size
 	return h
 }
 
@@ -120,8 +124,9 @@ func afterRequest(response, request akinet.ParsedNetworkTraffic) akinet.ParsedNe
 	return response
 }
 
-// detachResponse copies the body, whose buffer the capture loop reuses as soon
-// as Process returns. The copy owns no pool buffer, so it must not be released.
+// detachResponse copies the body, because the caller of Process returns its
+// buffer to the pool as soon as Process returns. The copy owns no pool buffer,
+// so it must not be released.
 func detachResponse(r akinet.HTTPResponse) akinet.HTTPResponse {
 	body := make([]byte, r.Body.Len())
 	_, _ = io.ReadFull(r.Body.CreateReader(), body) // body is exactly that long
