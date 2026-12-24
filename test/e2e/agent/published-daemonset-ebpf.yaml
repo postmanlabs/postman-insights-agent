@@ -76,10 +76,10 @@ spec:
         resources:
           requests:
             cpu: 200m
-            memory: 500Mi
+            memory: 1Gi
           limits:
-            cpu: 200m
-            memory: 500Mi
+            cpu: 500m
+            memory: 1Gi
         securityContext:
           # The container runtime's default seccomp profile. With BPF,
           # PERFMON and SYS_ADMIN it allows the eBPF system calls.

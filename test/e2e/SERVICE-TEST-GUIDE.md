@@ -41,7 +41,7 @@ Each script builds the agent and its services' images, deploys them with the pub
 They share their steps through `test/e2e/lib.sh`, whose header lists the settings.
 The services' sources and Dockerfiles are in `test/e2e/apps/<service>/`.
 
-The agent runs with the security settings customers get from the published manifest: not privileged, all capabilities dropped except `NET_RAW`, `SYS_PTRACE`, `SYS_ADMIN`, `BPF`, `PERFMON`, `SETUID` and `SETGID`, the `RuntimeDefault` seccomp profile, `hostPID`, read-only mounts of the node's `/proc`, `/var/run/netns`, the containerd socket and `/sys/kernel/debug`, and the published resources (200m CPU, 500Mi).
+The agent runs with the security settings customers get from the published manifest: not privileged, all capabilities dropped except `NET_RAW`, `SYS_PTRACE`, `SYS_ADMIN`, `BPF`, `PERFMON`, `SETUID` and `SETGID`, the `RuntimeDefault` seccomp profile, `hostPID`, read-only mounts of the node's `/proc`, `/var/run/netns`, the containerd socket and `/sys/kernel/debug`, and the published resources (200m CPU request and 500m limit, 1Gi memory).
 It lives in the namespace `postman-insights-namespace`, with the pod label `name=postman-insights-agent`.
 No privileged mode is needed on kind either.
 
