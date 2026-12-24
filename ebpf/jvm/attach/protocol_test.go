@@ -135,3 +135,19 @@ func TestMainBadRequest(t *testing.T) {
 	assert.Equal(t, 2, Main(strings.NewReader(`{"version":2,"pid":1,"nspid":1,"jar_path":"/x"}`), &out))
 	assert.Contains(t, out.String(), `"reason":"bad_request"`)
 }
+
+func TestExecuteReplyTooLarge(t *testing.T) {
+	huge := strings.Repeat("x", maxReplySize+1)
+	sock, _ := fakeJVM(t, "0\n"+huge)
+	_, err := execute(sock, time.Second, "properties")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reply too large")
+}
+
+func TestExecuteReplyJustUnderLimitSucceeds(t *testing.T) {
+	body := strings.Repeat("x", maxReplySize-len("0\n"))
+	sock, _ := fakeJVM(t, "0\n"+body)
+	out, err := execute(sock, time.Second, "properties")
+	require.NoError(t, err)
+	assert.Equal(t, body, out)
+}

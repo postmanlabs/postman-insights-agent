@@ -153,6 +153,9 @@ func failed(reason string, signalled bool, format string, a ...any) Result {
 // line (0 for success) followed by the command's output, and closes.
 const protocolVersion = "1"
 
+// maxReplySize bounds a status line and the output following it.
+const maxReplySize = 1 << 20
+
 // errStatus is a non-zero status from the JVM, with its message.
 type errStatus struct {
 	code int
@@ -195,18 +198,24 @@ func roundTrip(conn io.ReadWriter, cmd string, args ...string) (string, error) {
 	if _, err := io.WriteString(conn, b.String()); err != nil {
 		return "", err
 	}
-	r := bufio.NewReader(conn)
+	r := bufio.NewReader(io.LimitReader(conn, maxReplySize+1))
 	statusLine, err := r.ReadString('\n')
 	if err != nil && statusLine == "" {
 		return "", fmt.Errorf("no reply: %w", err)
+	}
+	if len(statusLine) > maxReplySize {
+		return "", errors.New("reply too large")
 	}
 	code, err := strconv.Atoi(strings.TrimSpace(statusLine))
 	if err != nil {
 		return "", fmt.Errorf("bad status line %q", statusLine)
 	}
-	out, err := io.ReadAll(r)
+	out, err := io.ReadAll(io.LimitReader(r, int64(maxReplySize-len(statusLine)+1)))
 	if err != nil {
 		return "", err
+	}
+	if len(out) > maxReplySize-len(statusLine) {
+		return "", errors.New("reply too large")
 	}
 	if code != 0 {
 		return "", &errStatus{code, string(out)}
