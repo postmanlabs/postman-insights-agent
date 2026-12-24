@@ -12,7 +12,7 @@
 # from `make dev-shell` + bpftool), or build on a Linux host/CI runner where
 # /sys/kernel/btf/vmlinux is available and it will be generated at build time.
 
-FROM golang:1.25-alpine AS build
+FROM golang:1.27-alpine AS build
 
 # Alpine's libpcap does not include D-Bus support, so static linking with
 # -tags osusergo,netgo works cleanly without pulling in D-Bus.

@@ -1,7 +1,7 @@
 # Dev container for HTTPS-capture-via-eBPF work.
 # Provides the toolchain Phase 1 / Phase 2 need on a Linux kernel.
 # Used from macOS + Docker Desktop; runs against the host kernel's BTF.
-FROM golang:1.25-bookworm
+FROM golang:1.27-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         clang \
