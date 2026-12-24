@@ -56,7 +56,62 @@ const (
 	// sense to pull in a lot of data, just to hash it anyway.  The only reason to have more than
 	// a few bytes is so we can more reliably distinguish whether responses are identical.
 	SmallBodySample = 10 * 1024
+
+	// MaxDecompressedBodySize bounds the total bytes decodeBody will produce
+	// for any single body, regardless of how many Content-Encoding layers are
+	// stacked. Matches MaxFallbackOutput and the default --max-http-length,
+	// so it adds no amplification headroom beyond what an uncompressed body
+	// could already reach.
+	MaxDecompressedBodySize = 10 * 1024 * 1024
+
+	// MaxStackedEncodings bounds how many Content-Encoding values (across all
+	// header lines, after comma-splitting) decodeBody will chain-decompress.
+	// Legitimate traffic essentially never stacks more than ~2.
+	MaxStackedEncodings = 4
 )
+
+var ErrTooManyStackedEncodings = errors.New("too many stacked content encodings")
+
+// cappedReader wraps r and silently stops after limit bytes, like the
+// existing io.LimitReader-based caps (MaxBufferedBody, SmallBodySample,
+// MaxFallbackOutput), but remembers whether it actually hit the limit so
+// callers can distinguish "body was exactly N bytes" from "body was
+// truncated." Once limit bytes have been delivered, it probes the
+// underlying reader for one more byte to tell the two cases apart: if the
+// underlying stream still had data, that's truncation; if it was at EOF
+// too, the body simply was exactly limit bytes.
+type cappedReader struct {
+	r         io.Reader
+	limit     int64
+	read      int64
+	truncated bool
+	reportTo  *cappedReader
+}
+
+func newCappedReader(r io.Reader, limit int64) *cappedReader {
+	return &cappedReader{r: r, limit: limit}
+}
+
+func (c *cappedReader) Read(p []byte) (int, error) {
+	if c.read >= c.limit {
+		var probe [1]byte
+		n, err := c.r.Read(probe[:])
+		if n > 0 {
+			c.truncated = true
+			if c.reportTo != nil {
+				c.reportTo.truncated = true
+			}
+			return 0, io.EOF
+		}
+		return 0, err
+	}
+	if max := c.limit - c.read; int64(len(p)) > max {
+		p = p[:max]
+	}
+	n, err := c.r.Read(p)
+	c.read += int64(n)
+	return n, err
+}
 
 // These need to be constructors, rather than a global var that's reused, so
 // that there is not a race condition when marshaling to protobufs that share
@@ -97,6 +152,7 @@ func ParseHTTP(elem akinet.ParsedNetworkContent) (*PartialWitness, error) {
 
 	var streamID uuid.UUID
 	var seq int
+	var capped bool
 
 	switch t := elem.(type) {
 	case akinet.HTTPRequest:
@@ -131,26 +187,52 @@ func ParseHTTP(elem akinet.ParsedNetworkContent) (*PartialWitness, error) {
 
 		contentType := headers.Get("Content-Type")
 		bodyData, err := parseBody(contentType, decodeStream, statusCode)
-		if err != nil {
+		if decodeStream.truncated {
+			capped = true
+		}
+		var fallbackBody []byte
+		var fallbackTruncated bool
+		if err != nil && !decodeStream.truncated {
 			// TODO: maybe don't do this if we *did* get a Content-Encoding header?
 			//
 			// Try common decompression algorithms to see if the body is compressed
 			// but did not have Content-Encoding header.
 			printer.Debugf("Failed to parse body, attempting common decompressions: %v\n", err)
-			fallbackReader, decompressErr := attemptDecompress(rawBody)
+			var decompressErr error
+			fallbackBody, fallbackTruncated, decompressErr = attemptDecompress(rawBody)
 			if decompressErr == nil {
-				bodyData, err = parseBody(contentType, fallbackReader, statusCode)
+				bodyData, err = parseBody(contentType, bytes.NewReader(fallbackBody), statusCode)
+				if fallbackTruncated {
+					capped = true
+				}
 			}
 		}
 
-		if err != nil {
+		truncated := decodeStream.truncated || fallbackTruncated
+		// Multipart metadata has no body to carry the truncation error, so a
+		// capped multipart body needs the raw-body fallback even when it parsed.
+		if err != nil || (truncated && bodyData.Meta.GetHttp().GetBody() == nil) {
 			// When the body is unparsable even after attempting fallback decompressions,
 			// we will try to capture the body as a string and indicate parsing error in the body meta
-			bodyStream := rawBody.CreateReader()
-			// we are ignoring the error from decodeBody here
-			// if the decodeStream is nil, we will capture a placeholder bodyData that would say we received an unparsable body
-			decodeStream, _ := decodeBody(headers, bodyStream, bodyDecompressed)
-			bodyData = captureUnparsableBody(decodeStream, contentType, statusCode)
+			if fallbackTruncated {
+				// The fallback decompression clipped the body, so its truncated
+				// bytes are a better witness than a PARSING_ERROR on the
+				// still-compressed original.
+				bodyData = captureUnparsableBody(bytes.NewReader(fallbackBody), contentType, statusCode, true)
+			} else {
+				bodyStream := rawBody.CreateReader()
+				// Ignore decode errors here.
+				redecoded, _ := decodeBody(headers, bodyStream, bodyDecompressed)
+				// Redecoding discovers its own truncation only while the body
+				// is captured, so correct Errors from its post-copy flag below.
+				bodyData = captureUnparsableBody(redecoded, contentType, statusCode, truncated)
+				if redecoded != nil && redecoded.truncated {
+					bodyData.Meta.GetHttp().GetBody().Errors = pb.HTTPBody_TRUNCATION_ERROR
+					capped = true
+				}
+			}
+		} else if truncated {
+			bodyData.Meta.GetHttp().GetBody().Errors = pb.HTTPBody_TRUNCATION_ERROR
 		}
 
 		datas = append(datas, bodyData)
@@ -185,8 +267,9 @@ func ParseHTTP(elem akinet.ParsedNetworkContent) (*PartialWitness, error) {
 	}
 
 	return &PartialWitness{
-		Witness: &pb.Witness{Method: method},
-		PairKey: toWitnessID(streamID, seq),
+		Witness:                 &pb.Witness{Method: method},
+		PairKey:                 toWitnessID(streamID, seq),
+		BodyDecompressionCapped: capped,
 	}, nil
 }
 
@@ -220,10 +303,11 @@ func decompress(compression string, body io.Reader) (io.Reader, error) {
 
 // Our only means of success seems to be reading all the way to the end.
 // We limit the amount of space that can be produced that way (and the largest
-// body we are willing to try.)
-func attemptDecompress(body memview.MemView) (io.Reader, error) {
+// body we are willing to try.) The boolean reports whether the cap clipped the
+// returned bytes.
+func attemptDecompress(body memview.MemView) ([]byte, bool, error) {
 	if body.Len() > MaxFallbackInput {
-		return nil, errors.New("body too large to attempt trial decompression")
+		return nil, false, errors.New("body too large to attempt trial decompression")
 	}
 
 	for _, algorithm := range fallbackDecompressions {
@@ -231,32 +315,58 @@ func attemptDecompress(body memview.MemView) (io.Reader, error) {
 		if err != nil {
 			continue
 		}
-		limitReader := &io.LimitedReader{R: dr, N: MaxFallbackOutput}
+		limitReader := newCappedReader(dr, MaxFallbackOutput)
 		bufferedResult, err := ioutil.ReadAll(limitReader)
 		if err == nil {
-			return bytes.NewReader(bufferedResult), nil
+			return bufferedResult, limitReader.truncated, nil
 		}
 	}
-	return nil, errors.New("unrecognized compression type")
+	return nil, false, errors.New("unrecognized compression type")
 }
 
 // Handles character encoding and decompression.
-func decodeBody(headers http.Header, body io.Reader, bodyDecompressed bool) (io.Reader, error) {
+func decodeBody(headers http.Header, body io.Reader, bodyDecompressed bool) (*cappedReader, error) {
+	decodeStream := newCappedReader(body, MaxDecompressedBodySize)
+
 	// Handle decompression first.
 	if !bodyDecompressed {
-		compressions := headers[http.CanonicalHeaderKey("Content-Encoding")]
-		if len(compressions) > 0 {
-			printer.Debugf("Detected Content-Encoding header: %s\n", compressions)
-		}
-		// Content-Encoding is listed in the order applied, so we reverse the order
-		// to decompress.
-		for i := len(compressions) - 1; i >= 0; i-- {
-			c := compressions[i]
-			if b, err := decompress(c, body); err != nil {
-				return nil, errors.Wrapf(err, "failed to decompress body with %s", c)
-			} else {
-				body = b
+		var encodings []string
+		for _, line := range headers[http.CanonicalHeaderKey("Content-Encoding")] {
+			for {
+				var tok string
+				tok, line, _ = strings.Cut(line, ",")
+				tok = strings.TrimSpace(tok)
+				if tok != "" {
+					if len(encodings) == MaxStackedEncodings {
+						return nil, ErrTooManyStackedEncodings
+					}
+					encodings = append(encodings, strings.ToLower(tok))
+				}
+				if line == "" {
+					break
+				}
 			}
+		}
+		if len(encodings) > 0 {
+			printer.Debugf("Detected Content-Encoding header: %s\n", encodings)
+		}
+		// Content-Encoding is listed in the order applied, so we reverse the
+		// order to decompress.
+		for i := len(encodings) - 1; i >= 0; i-- {
+			// Bound header parsing while allowing compressed bodies to exceed the decoded-body limit.
+			input := newCappedReader(body, 4*MaxDecompressedBodySize)
+			input.reportTo = decodeStream
+			b, err := decompress(encodings[i], input)
+			if err != nil {
+				if decodeStream.truncated {
+					decodeStream.r = strings.NewReader("")
+					return decodeStream, nil
+				}
+				return nil, errors.Wrapf(err, "failed to decompress body with %s", encodings[i])
+			}
+			layer := newCappedReader(b, MaxDecompressedBodySize)
+			layer.reportTo = decodeStream
+			body = layer
 		}
 	}
 
@@ -281,7 +391,8 @@ func decodeBody(headers http.Header, body io.Reader, bodyDecompressed bool) (io.
 		}
 	}
 
-	return body, nil
+	decodeStream.r = body
+	return decodeStream, nil
 }
 
 func limitedBufferBody(bodyStream io.Reader, limit int64) ([]byte, error) {
@@ -426,8 +537,12 @@ func parseBody(contentType string, bodyStream io.Reader, statusCode int) (*pb.Da
 
 // When we can't parse the body, we will try to capture it as a raw primitive string and
 // indicate the parsing error in the body meta.
-func captureUnparsableBody(bodyStream io.Reader, contentType string, statusCode int) *pb.Data {
+func captureUnparsableBody(bodyStream io.Reader, contentType string, statusCode int, truncated bool) *pb.Data {
 	mediaType, _, _ := mime.ParseMediaType(contentType)
+	bodyErrors := pb.HTTPBody_PARSING_ERROR
+	if truncated {
+		bodyErrors = pb.HTTPBody_TRUNCATION_ERROR
+	}
 	bodyData := &pb.Data{
 		Value: newDataPrimitive(categorizeStringToPrimitive("Cannot parse body")),
 		Meta: newDataMetaHTTPMeta(&pb.HTTPMeta{
@@ -435,7 +550,7 @@ func captureUnparsableBody(bodyStream io.Reader, contentType string, statusCode 
 				Body: &pb.HTTPBody{
 					ContentType: getContentTypeFromMediaType(mediaType),
 					OtherType:   contentType,
-					Errors:      pb.HTTPBody_PARSING_ERROR,
+					Errors:      bodyErrors,
 				},
 			},
 			ResponseCode: int32(statusCode),
