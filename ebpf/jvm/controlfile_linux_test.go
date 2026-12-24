@@ -25,7 +25,12 @@ import (
 func containerRoot(t *testing.T) (string, int) {
 	t.Helper()
 	root := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(root, "tmp"), 0o1777))
+	tmp := filepath.Join(root, "tmp")
+	// A raw 0o1777 literal does not set os.ModeSticky: Go's os package only
+	// recognizes its own named mode bits, not the raw Unix sticky bit, so
+	// this must be spelled out explicitly. Chmod bypasses Mkdir's umask.
+	require.NoError(t, os.Mkdir(tmp, os.ModeSticky|0o777))
+	require.NoError(t, os.Chmod(tmp, os.ModeSticky|0o777))
 	fd, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	require.NoError(t, err)
 	t.Cleanup(func() { unix.Close(fd) })
@@ -86,7 +91,9 @@ func TestWriteControlStaysInContainer(t *testing.T) {
 	t.Run("absolute /tmp symlink", func(t *testing.T) {
 		root, fd := containerRoot(t)
 		require.NoError(t, os.Remove(filepath.Join(root, "tmp")))
-		require.NoError(t, os.MkdirAll(filepath.Join(root, "var", "tmp"), 0o1777))
+		varTmp := filepath.Join(root, "var", "tmp")
+		require.NoError(t, os.MkdirAll(varTmp, os.ModeSticky|0o777))
+		require.NoError(t, os.Chmod(varTmp, os.ModeSticky|0o777))
 		require.NoError(t, os.Symlink("/var/tmp", filepath.Join(root, "tmp")))
 		require.NoError(t, writeControlIn(fd, []byte("x"), true))
 		_, err := os.Stat(filepath.Join(root, "var", "tmp", ".postman-insights", "control"))

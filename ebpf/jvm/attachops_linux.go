@@ -141,6 +141,10 @@ func stageWithRetry(root int, jar []byte, dirName string, now time.Time) (string
 // copy and its use; tests remove the copy there.
 var afterCopyCheck func()
 
+// afterStatBeforeOpen, when set, runs in stagedJarMatches between its pre-open
+// checks and opening the jar; tests replace the directory entry there.
+var afterStatBeforeOpen func()
+
 // stageIn copies jar to /tmp/.postman-insights/<dirName>/ in the container
 // whose root is open as root, and returns its path there. It sets the jar's
 // modification time to now, also when the copy is there already, so other
@@ -180,10 +184,13 @@ func stagedJarMatches(dir int, jar []byte) bool {
 	if err := unix.Fstatat(dir, agentJarName, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return false
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Geteuid() || st.Size != int64(len(jar)) {
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Geteuid() || st.Size != int64(len(jar)) || st.Mode&0o022 != 0 {
 		return false
 	}
-	fd, err := unix.Openat(dir, agentJarName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if afterStatBeforeOpen != nil {
+		afterStatBeforeOpen()
+	}
+	fd, err := unix.Openat(dir, agentJarName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return false
 	}
@@ -192,7 +199,7 @@ func stagedJarMatches(dir int, jar []byte) bool {
 	if err := unix.Fstat(fd, &st); err != nil {
 		return false
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Geteuid() || st.Size != int64(len(jar)) {
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Geteuid() || st.Size != int64(len(jar)) || st.Mode&0o022 != 0 {
 		return false
 	}
 	h := sha256.New()
@@ -230,6 +237,24 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	}
 	_, _ = b.Buffer.Write(p)
 	return n, nil
+}
+
+func (b *cappedBuffer) ReadFrom(r io.Reader) (int64, error) {
+	var total int64
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			_, _ = b.Write(buf[:n])
+			total += int64(n)
+		}
+		if err != nil {
+			if err == io.EOF {
+				err = nil
+			}
+			return total, err
+		}
+	}
 }
 
 // runHelper runs the helper as p's user to perform req.
