@@ -4,16 +4,15 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
-	"encoding/json"
-	"fmt"
 	"io"
-	"io/ioutil"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	pb "github.com/akitasoftware/akita-ir/go/api_spec"
 	"github.com/akitasoftware/akita-libs/akinet"
@@ -28,7 +27,6 @@ import (
 	"github.com/postmanlabs/postman-insights-agent/printer"
 	"golang.org/x/text/encoding/ianaindex"
 	"golang.org/x/text/transform"
-	"gopkg.in/yaml.v2"
 )
 
 var (
@@ -316,7 +314,7 @@ func attemptDecompress(body memview.MemView) ([]byte, bool, error) {
 			continue
 		}
 		limitReader := newCappedReader(dr, MaxFallbackOutput)
-		bufferedResult, err := ioutil.ReadAll(limitReader)
+		bufferedResult, err := io.ReadAll(limitReader)
 		if err == nil {
 			return bufferedResult, limitReader.truncated, nil
 		}
@@ -396,7 +394,7 @@ func decodeBody(headers http.Header, body io.Reader, bodyDecompressed bool) (*ca
 }
 
 func limitedBufferBody(bodyStream io.Reader, limit int64) ([]byte, error) {
-	body, err := ioutil.ReadAll(io.LimitReader(bodyStream, limit))
+	body, err := io.ReadAll(io.LimitReader(bodyStream, limit))
 	if err != nil {
 		return nil, errors.Wrap(err, "error reading body")
 	}
@@ -425,29 +423,6 @@ func parseBody(contentType string, bodyStream io.Reader, statusCode int) (*pb.Da
 
 	// Handle unstructured types, but use this local value to signal
 	// errors so we can do the check just once
-	var blobErr error = nil
-
-	// Interpret as []byte
-	handleAsBlob := func() {
-		// Grab a small sample
-		body, err := limitedBufferBody(bodyStream, SmallBodySample)
-		if err != nil {
-			blobErr = err
-			return
-		}
-		bodyData = parseElem(body, spec_util.NO_INTERPRET_STRINGS)
-	}
-	// Interpret as string, optionally attempt to parse into another type
-	handleAsString := func(interpret spec_util.InterpretStrings) {
-		// Grab a small sample
-		body, err := limitedBufferBody(bodyStream, SmallBodySample)
-		if err != nil {
-			blobErr = err
-			return
-		}
-		bodyData = parseElem(string(body), interpret)
-	}
-
 	// Parse body.
 	switch parseBodyDataAs {
 	case pb.HTTPBody_JSON:
@@ -456,48 +431,21 @@ func parseBody(contentType string, bodyStream io.Reader, statusCode int) (*pb.Da
 			return nil, errors.Wrapf(err, "could not parse JSON body")
 		}
 	case pb.HTTPBody_FORM_URL_ENCODED:
-		body, err := limitedBufferBody(bodyStream, MaxBufferedBody)
-		if err != nil {
-			return nil, err
-		}
-		values, err := url.ParseQuery(string(body))
-		if err != nil {
-			return nil, errors.Wrap(err, "could not parse URL-encoded body")
-		}
-
-		// Convert values to a map[string][]interface{} that parseElem operates on.
-		m := make(map[string]interface{}, len(values))
-		for k, vs := range values {
-			// Make sure to not artificially create a list of values since this
-			// affects the type we use in the witnesss and the generated spec.
-			if len(vs) == 1 {
-				m[k] = vs[0]
-			} else {
-				mvs := make([]interface{}, 0, len(vs))
-				for _, v := range vs {
-					mvs = append(mvs, v)
-				}
-				m[k] = mvs
-			}
-		}
-
-		// In URL-encoded data, everything is represented as a string, so let's try
-		// to be smart about re-interpreting values.
-		bodyData = parseElem(m, spec_util.INTERPRET_STRINGS)
+		bodyData, err = parseFormURLEncoded(bodyStream)
 	case pb.HTTPBody_YAML:
 		bodyData, err = parseHTTPBodyYAML(bodyStream)
 		if err != nil {
 			return nil, errors.Wrapf(err, "could not parse YAML body")
 		}
 	case pb.HTTPBody_OCTET_STREAM:
-		handleAsBlob()
+		bodyData, err = parseBytes(bodyStream)
 	case pb.HTTPBody_TEXT_PLAIN:
 		// If the text is just a number, report its type
-		handleAsString(spec_util.INTERPRET_STRINGS)
+		bodyData, err = parseCategorized(bodyStream)
 	case pb.HTTPBody_TEXT_HTML:
-		handleAsString(spec_util.NO_INTERPRET_STRINGS)
+		bodyData, err = parseString(bodyStream)
 	case pb.HTTPBody_OTHER:
-		handleAsBlob()
+		bodyData, err = parseBytes(bodyStream)
 	case pb.HTTPBody_EVENT_STREAM:
 		bodyData, err = parseEventStream(bodyStream)
 		if err != nil {
@@ -508,12 +456,12 @@ func parseBody(contentType string, bodyStream io.Reader, statusCode int) (*pb.Da
 		// added it to the content type interpretation above, but forgot to
 		// handle it here.  Print a debug warning and treat the body as a blob.
 		printer.Debugf("skipping unknown content type: %v\n", parseBodyDataAs)
-		handleAsBlob()
+		bodyData, err = parseBytes(bodyStream)
 	}
 
-	if blobErr != nil {
+	if err != nil {
 		// Error from handleAsBlob cases above
-		return nil, blobErr
+		return nil, err
 	}
 
 	bodyMeta := &pb.HTTPBody{
@@ -543,8 +491,27 @@ func captureUnparsableBody(bodyStream io.Reader, contentType string, statusCode 
 	if truncated {
 		bodyErrors = pb.HTTPBody_TRUNCATION_ERROR
 	}
-	bodyData := &pb.Data{
-		Value: newDataPrimitive(categorizeStringToPrimitive("Cannot parse body")),
+
+	errBodyValue := func() *pb.Data_Primitive {
+		return newDataPrimitive(spec_util.NewPrimitiveString("Cannot parse body"))
+	}
+
+	var bodyValue *pb.Data_Primitive
+	if bodyStream == nil {
+		bodyValue = errBodyValue()
+	} else {
+		// Categorize the body as a string.
+		buf := new(strings.Builder)
+		_, err := io.Copy(buf, bodyStream)
+		if err != nil {
+			bodyValue = errBodyValue()
+		} else {
+			bodyValue = newDataPrimitive(categorizeString(buf.String()))
+		}
+	}
+
+	return &pb.Data{
+		Value: bodyValue,
 		Meta: newDataMetaHTTPMeta(&pb.HTTPMeta{
 			Location: &pb.HTTPMeta_Body{
 				Body: &pb.HTTPBody{
@@ -556,20 +523,6 @@ func captureUnparsableBody(bodyStream io.Reader, contentType string, statusCode 
 			ResponseCode: int32(statusCode),
 		}),
 	}
-
-	if bodyStream == nil {
-		return bodyData
-	}
-
-	// Categorize the body as a string.
-	buf := new(strings.Builder)
-	_, err := io.Copy(buf, bodyStream)
-	if err != nil {
-		return bodyData
-	}
-
-	bodyData.Value = newDataPrimitive(categorizeStringToPrimitive(buf.String()))
-	return bodyData
 }
 
 // Gets the content type to use for parsing the body based on the media type.
@@ -677,7 +630,7 @@ func parseCookies(cs []*http.Cookie, responseCodeOpt optionals.Optional[int]) []
 	datas := []*pb.Data{}
 	for _, c := range cs {
 		d := &pb.Data{
-			Value: newDataPrimitive(categorizeStringToPrimitive(c.Value)),
+			Value: newDataPrimitive(categorizeString(c.Value)),
 			Meta:  newDataMetaCookie(&pb.HTTPCookie{Key: c.Name}, responseCode),
 		}
 		datas = append(datas, d)
@@ -756,7 +709,7 @@ func parseHeader(header http.Header, responseCodeOpt optionals.Optional[int]) []
 		}
 
 		d := &pb.Data{
-			Value: newDataPrimitive(categorizeStringToPrimitive(v)),
+			Value: newDataPrimitive(categorizeString(v)),
 			Meta:  newDataMetaHeader(&pb.HTTPHeader{Key: k}, responseCode),
 		}
 		datas = append(datas, d)
@@ -786,7 +739,7 @@ func parseQuery(url *url.URL) []*pb.Data {
 			// Only record each query param once since we assume the same param
 			// always contains data of the same type.
 			data := &pb.Data{
-				Value: newDataPrimitive(categorizeStringToPrimitive(vs[0])),
+				Value: newDataPrimitive(categorizeString(vs[0])),
 				Meta:  newDataMetaQuery(&pb.HTTPQuery{Key: k}),
 			}
 			datas = append(datas, data)
@@ -813,85 +766,33 @@ func parseMethodMeta(req *akinet.HTTPRequest) *pb.MethodMeta {
 	}
 }
 
-func parseHTTPBodyYAML(stream io.Reader) (*pb.Data, error) {
-	var top interface{}
-	decoder := yaml.NewDecoder(stream)
-	if err := decoder.Decode(&top); err != nil {
-		return nil, errors.Wrapf(err, "couldn't parse YAML")
-	}
-
-	// Everything in YAML is a string, so let's be smart about re-interpreting
-	// them as numbers and bools.
-	return parseElem(top, spec_util.INTERPRET_STRINGS), nil
-}
-
-func parseElem(top interface{}, interpretStrings spec_util.InterpretStrings) *pb.Data {
-	switch typedValue := top.(type) {
-	case map[interface{}]interface{}:
-		// YAML decoder uses interface{} as map keys, but we only support string
-		// keys, so convert all keys to strings.
-		m := make(map[string]interface{}, len(typedValue))
-		for k, v := range typedValue {
-			m[fmt.Sprintf("%v", k)] = v
-		}
-		return &pb.Data{Value: parseDataStruct(m, interpretStrings)}
-	case map[string]interface{}:
-		return &pb.Data{Value: parseDataStruct(typedValue, interpretStrings)}
-	case []interface{}:
-		return &pb.Data{Value: parseDataList(typedValue, interpretStrings)}
-	case json.Number:
-		if v, err := typedValue.Int64(); err == nil {
-			top = v
-		} else {
-			// json.Number treats anything that does not fit in int64 as float64.
-			// However, there's a possibility that the number could be uint64, so we
-			// use our own categorizer.
-			top = spec_util.CategorizeString(typedValue.String()).GoValue()
-		}
-	}
-
-	// The switch statement above should have handled all non-primitive values.
-	pv, err := spec_util.ToPrimitiveValue(top, interpretStrings)
+func parseFormURLEncoded(bodyStream io.Reader) (*pb.Data, error) {
+	body, err := limitedBufferBody(bodyStream, MaxBufferedBody)
 	if err != nil {
-		printer.Debugf("Unhandled non-primitive value of type %T, treating as none\n", top)
-		return &pb.Data{
-			Value: &pb.Data_Optional{
-				Optional: &pb.Optional{
-					Value: &pb.Optional_None{None: &pb.None{}},
-				},
-			},
+		return nil, err
+	}
+	values, err := url.ParseQuery(string(body))
+	if err != nil {
+		return nil, errors.Wrap(err, "could not parse URL-encoded body")
+	}
+
+	// In URL-encoded data, everything is represented as a string, so let's try
+	// to be smart about re-interpreting values.
+	dataMap := make(map[string]*pb.Data, len(values))
+	for k, vs := range values {
+		// Make sure to not artificially create a list of values since this
+		// affects the type we use in the witnesss and the generated spec.
+		if len(vs) == 1 {
+			dataMap[k] = &pb.Data{Value: newDataPrimitive(categorizeString(vs[0]))}
+		} else {
+			dataList := make([]*pb.Data, 0, len(vs))
+			for _, v := range vs {
+				dataList = append(dataList, &pb.Data{Value: newDataPrimitive(categorizeString(v))})
+			}
+			dataMap[k] = &pb.Data{Value: &pb.Data_List{List: &pb.List{Elems: dataList}}}
 		}
 	}
-	return &pb.Data{Value: newDataPrimitive(pv.ToProto())}
-}
-
-func parseDataStruct(elems map[string]interface{}, interpretStrings spec_util.InterpretStrings) *pb.Data_Struct {
-	dataMap := make(map[string]*pb.Data)
-	for k, v := range elems {
-		dataMap[k] = parseElem(v, interpretStrings)
-	}
-	return &pb.Data_Struct{
-		Struct: &pb.Struct{
-			Fields: dataMap,
-		},
-	}
-}
-
-func parseDataList(elems []interface{}, interpretStrings spec_util.InterpretStrings) *pb.Data_List {
-	dataList := []*pb.Data{}
-	for _, v := range elems {
-		dataList = append(dataList, parseElem(v, interpretStrings))
-	}
-	return &pb.Data_List{
-		List: &pb.List{
-			Elems: dataList,
-		},
-	}
-}
-
-// Note: We do not currently handle the 'bytes' primitive.
-func categorizeStringToPrimitive(str string) *pb.Primitive {
-	return spec_util.CategorizeString(str).ToProto()
+	return &pb.Data{Value: &pb.Data_Struct{Struct: &pb.Struct{Fields: dataMap}}}, nil
 }
 
 // Spec construction helpers
@@ -960,4 +861,106 @@ func newDataMetaCookie(cookie *pb.HTTPCookie, responseCode int) *pb.DataMeta {
 		ResponseCode: int32(responseCode),
 	}
 	return newDataMetaHTTPMeta(m)
+}
+
+// Interpret as []byte
+func parseBytes(r io.Reader) (*pb.Data, error) {
+	// Grab a small sample
+	body, err := limitedBufferBody(r, SmallBodySample)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.Data{
+		Value: newDataPrimitive(spec_util.NewPrimitiveBytes(body)),
+	}, nil
+}
+
+func parseString(r io.Reader) (*pb.Data, error) {
+	// Grab a small sample
+	body, err := limitedBufferBody(r, SmallBodySample)
+	if err != nil {
+		return nil, err
+	}
+
+	var p *pb.Primitive
+	if utf8.Valid(body) {
+		p = spec_util.NewPrimitiveString(string(body))
+	} else {
+		p = spec_util.NewPrimitiveBytes(body)
+	}
+
+	return &pb.Data{
+		Value: newDataPrimitive(p),
+	}, nil
+}
+
+// Interpret as string, optionally attempt to parse into another type
+func parseCategorized(r io.Reader) (*pb.Data, error) {
+	// Grab a small sample
+	body, err := limitedBufferBody(r, SmallBodySample)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.Data{
+		Value: newDataPrimitive(categorizeBytes(body)),
+	}, nil
+}
+
+func categorizeString(str string) *pb.Primitive {
+	if p := parseNumberOrBool(str); p != nil {
+		return p
+	}
+
+	if utf8.ValidString(str) {
+		return spec_util.NewPrimitiveString(str)
+	} else {
+		return spec_util.NewPrimitiveBytes([]byte(str))
+	}
+}
+
+func categorizeBytes(b []byte) *pb.Primitive {
+	str := string(b)
+	if p := parseNumberOrBool(str); p != nil {
+		return p
+	}
+	if utf8.Valid(b) {
+		return spec_util.NewPrimitiveString(str)
+	} else {
+		return spec_util.NewPrimitiveBytes(b)
+	}
+}
+
+// Returns nil if str is not a number or a bool. The strconv parsers allocate
+// an error on failure, so the first byte is used to skip the ones that can't
+// succeed.
+// Another option is to use coalaura/byteconv or tdewolff/parse/v2/strconv packages.
+func parseNumberOrBool(str string) *pb.Primitive {
+	if len(str) == 0 {
+		return nil
+	}
+
+	switch c := str[0]; {
+	case '0' <= c && c <= '9', c == '+', c == '-', c == '.':
+		// Prefer int64 over uint64 since the former can represent both positive
+		// and negative integers, thereby creating fewer spurious diffs from
+		// integer signedness. We also skip over float32 since float64 can
+		// represent everything. The bools "0" and "1" are caught as integers.
+		if v, err := strconv.ParseInt(str, 10, 64); err == nil {
+			return spec_util.NewPrimitiveInt64(v)
+		} else if v, err := strconv.ParseUint(str, 10, 64); err == nil {
+			return spec_util.NewPrimitiveUint64(v)
+		} else if v, err := strconv.ParseFloat(str, 64); err == nil {
+			return spec_util.NewPrimitiveDouble(v)
+		}
+	case c == 'i', c == 'I', c == 'n', c == 'N':
+		// "inf", "infinity", "nan"
+		if v, err := strconv.ParseFloat(str, 64); err == nil {
+			return spec_util.NewPrimitiveDouble(v)
+		}
+	case c == 't', c == 'T', c == 'f', c == 'F':
+		if v, err := strconv.ParseBool(str); err == nil {
+			return spec_util.NewPrimitiveBool(v)
+		}
+	}
+	return nil
 }

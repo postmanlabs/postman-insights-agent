@@ -75,7 +75,7 @@ func parseJSONValue(decoder *jsontext.Decoder) (*pb.Data, error) {
 		return &pb.Data{Value: newDataPrimitive(spec_util.NewPrimitiveString(tok.String()))}, nil
 	case jsontext.KindNumber:
 		raw := tok.String()
-		return &pb.Data{Value: newDataPrimitive(spec_util.CategorizeString(raw).ToProto())}, nil
+		return &pb.Data{Value: newDataPrimitive(categorizeString(raw))}, nil
 	case jsontext.KindTrue, jsontext.KindFalse:
 		return &pb.Data{Value: newDataPrimitive(spec_util.NewPrimitiveBool(tok.Bool()))}, nil
 	case jsontext.KindNull:
