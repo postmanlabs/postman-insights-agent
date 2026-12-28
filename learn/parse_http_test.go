@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -787,12 +788,21 @@ func newBenchmarkOrderBody(numItems int) []byte {
 }
 
 func BenchmarkParseHTTP(b *testing.B) {
-	body := newBenchmarkOrderBody(2)
+	benchmarkParseHTTP(b, newBenchmarkOrderBody(2), applicationJSON)
+}
+
+func BenchmarkParseHTTPFormURLEncoded(b *testing.B) {
+	benchmarkParseHTTP(b, newBenchmarkFormBody(10), "application/x-www-form-urlencoded")
+}
+
+// benchmarkParseHTTP parses a browser-like checkout request with the given
+// body.
+func benchmarkParseHTTP(b *testing.B, body []byte, contentType string) {
 	req := newTestHTTPRequest(
 		"POST",
 		"https://api.example.com/v2/stores/store_8c1f/orders?expand=items&expand=customer&locale=en-US&dry_run=false&page_size=50",
 		body,
-		applicationJSON,
+		contentType,
 		map[string][]string{
 			"Accept":            {"application/json"},
 			"Accept-Encoding":   {"gzip, deflate, br"},
@@ -834,6 +844,81 @@ func BenchmarkParseHTTPBodyJSON(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				if _, err := parseHTTPBodyJSON(bytes.NewReader(body)); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// newBenchmarkFormBody returns a URL-encoded body resembling a checkout form
+// submission: a mix of string, integer, float and boolean fields, values that
+// need escaping, and repeated keys for each of numItems line items.
+func newBenchmarkFormBody(numItems int) []byte {
+	values := url.Values{
+		"order_id":         {"ord_2f8a9c1e7b4d4e2f"},
+		"email":            {"jane.doe+orders@example.com"},
+		"first_name":       {"Jane"},
+		"last_name":        {"Doe"},
+		"address_line1":    {"123 Market Street, Suite 400"},
+		"city":             {"San Francisco"},
+		"state":            {"CA"},
+		"postal_code":      {"94107"},
+		"phone":            {"+1-415-555-0134"},
+		"card_number":      {validLuhn},
+		"exp_month":        {"12"},
+		"exp_year":         {"2029"},
+		"marketing_opt_in": {"true"},
+		"subtotal":         {"4321.50"},
+		"total":            {"4650.83"},
+		"note":             {"Please leave the package at the front desk & ring the bell (twice)."},
+		"redirect_uri":     {"https://shop.example.com/checkout/complete?step=3&ref=email"},
+	}
+	for i := 0; i < numItems; i++ {
+		values.Add("sku", fmt.Sprintf("SKU-%05d-%s", i*7, []string{"RED", "BLU", "GRN"}[i%3]))
+		values.Add("quantity", fmt.Sprintf("%d", 1+i%5))
+		values.Add("unit_price", fmt.Sprintf("%.2f", 19.99+float64(i)*0.25))
+		values.Add("gift_wrap", fmt.Sprintf("%t", i%9 == 0))
+	}
+	return []byte(values.Encode())
+}
+
+func BenchmarkParseFormURLEncoded(b *testing.B) {
+	for _, numItems := range []int{1, 10, 100} {
+		body := newBenchmarkFormBody(numItems)
+		b.Run(fmt.Sprintf("items=%d", numItems), func(b *testing.B) {
+			b.SetBytes(int64(len(body)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := parseFormURLEncoded(bytes.NewReader(body)); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkBodyAsCategorized(b *testing.B) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"int", "1234567890"},
+		{"uint", "18446744073709551615"},
+		{"float", "4650.83"},
+		{"bool", "true"},
+		{"string", "ord_2f8a9c1e7b4d4e2f"},
+		{"text", strings.Repeat("A durable, lightweight widget made from recycled materials. ", 20)},
+	}
+	for _, c := range cases {
+		body := []byte(c.body)
+		b.Run(c.name, func(b *testing.B) {
+			b.SetBytes(int64(len(body)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := parseCategorized(bytes.NewReader(body)); err != nil {
 					b.Fatal(err)
 				}
 			}
