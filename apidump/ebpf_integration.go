@@ -531,7 +531,7 @@ func (h *httpsCapture) start(
 			}
 			// The pod's buffer pool is bounded, and the collectors are done with
 			// the body once Process returns.
-			events.ReleaseBuffers(pnt.Content)
+			pnt.Content.ReleaseBuffers()
 		}
 	}()
 

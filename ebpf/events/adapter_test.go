@@ -2,6 +2,7 @@ package events
 
 import (
 	"bytes"
+	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/akitasoftware/akita-libs/akinet"
 	akihttp "github.com/akitasoftware/akita-libs/akinet/http"
 	"github.com/akitasoftware/akita-libs/buffer_pool"
+	"github.com/akitasoftware/akita-libs/memview"
 	"github.com/postmanlabs/postman-insights-agent/printer"
 	"golang.org/x/net/http2/hpack"
 )
@@ -521,7 +523,7 @@ func TestAdapter_BodyAcrossEventsNotPending(t *testing.T) {
 		if r.Body.String() != body {
 			t.Errorf("body length = %d, want %d", r.Body.Len(), len(body))
 		}
-		ReleaseBuffers(r)
+		r.ReleaseBuffers()
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out")
 	}
@@ -1084,6 +1086,110 @@ func TestAdapter_H2BadPath_DroppedAndCounted(t *testing.T) {
 	}
 }
 
+func TestReleaseBuffers_MessageWithoutPoolBuffer_DoesNotPanic(t *testing.T) {
+	akinet.HTTPRequest{Method: "GET", Body: memview.New([]byte("x"))}.ReleaseBuffers()
+	akinet.HTTPResponse{StatusCode: 200, Body: memview.New([]byte("x"))}.ReleaseBuffers()
+}
+
+// One pool chunk, so it is used up by the first body unless released after each response.
+func TestReleaseBuffers_OneChunkPool(t *testing.T) {
+	hdr := []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 16\r\n\r\n")
+	body := []byte(`{"status": "ok"}`)
+	tests := []struct {
+		name    string
+		release bool
+		want    []int // body length of each response
+	}{
+		{"not_released_bodies_after_first_are_empty", false, []int{16, 0, 0, 0, 0}},
+		{"released_every_body_is_kept", true, []int{16, 16, 16, 16, 16}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pool, err := buffer_pool.MakeBufferPool(4096, 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fs := akinet.TCPParserFactorySelector{akihttp.NewHTTPRequestParserFactory(pool), akihttp.NewHTTPResponseParserFactory(pool)}
+			out := make(chan akinet.ParsedNetworkTraffic, 32)
+			a := NewAdapter(fs, out)
+			var got []int
+			for range tt.want {
+				feed(t, a, 4747, 0xC0DE, DirEgress, hdr)
+				feed(t, a, 4747, 0xC0DE, DirEgress, body)
+				select {
+				case p := <-out:
+					got = append(got, int(p.Content.(akinet.HTTPResponse).Body.Len()))
+					if tt.release {
+						p.Content.ReleaseBuffers()
+					}
+				case <-time.After(time.Second):
+					t.Fatalf("response %d not emitted", len(got)+1)
+				}
+			}
+			t.Logf("body lengths: %v", got)
+			if fmt.Sprint(got) != fmt.Sprint(tt.want) {
+				t.Fatalf("body lengths %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// A flow forgotten by GC mid-body (libssl has no close event) must give its
+// pool chunks back, or later responses on other flows lose their bodies.
+func TestAdapter_GCForgetsFlowMidBody_NextResponseKeepsBody(t *testing.T) {
+	pool, err := buffer_pool.MakeBufferPool(4096, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := akinet.TCPParserFactorySelector{akihttp.NewHTTPRequestParserFactory(pool), akihttp.NewHTTPResponseParserFactory(pool)}
+	out := make(chan akinet.ParsedNetworkTraffic, 8)
+	a := NewAdapter(fs, out)
+
+	feed(t, a, 4848, 0xA, DirEgress, []byte("HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\npartia"))
+	gcAt := time.Unix(0, 0).Add(time.Hour)
+	if n := a.GC(gcAt, 30*time.Second); n != 1 {
+		t.Fatalf("GC forgot %d flows, want 1", n)
+	}
+	for len(out) > 0 {
+		m := <-out
+		if !m.FinalPacketTime.Before(gcAt.Add(-30 * time.Second)) {
+			t.Errorf("FinalPacketTime %v is the GC time, want the last packet's time", m.FinalPacketTime)
+		}
+		m.Content.ReleaseBuffers()
+	}
+
+	feed(t, a, 4848, 0xB, DirEgress, []byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"))
+	select {
+	case m := <-out:
+		if n := m.Content.(akinet.HTTPResponse).Body.Len(); n != 2 {
+			t.Fatalf("next response body length %d, want 2: the forgotten flow kept the pool's only chunk", n)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("next response not emitted")
+	}
+}
+
+// Close must end a parser left mid-body and give chunks back.
+func TestAdapter_CloseWithFlowMidBody_ReleaseBuffers(t *testing.T) {
+	pool, err := buffer_pool.MakeBufferPool(4096, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := akinet.TCPParserFactorySelector{akihttp.NewHTTPRequestParserFactory(pool), akihttp.NewHTTPResponseParserFactory(pool)}
+	out := make(chan akinet.ParsedNetworkTraffic, 8)
+	a := NewAdapter(fs, out)
+
+	feed(t, a, 4848, 0xA, DirEgress, []byte("HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\npartia"))
+	a.Close()
+
+	probe := pool.NewBuffer()
+	defer probe.Release()
+	// The pool only had one chunk so if it was returned, it can be grabbed here
+	if _, err := probe.Write([]byte("x")); err != nil {
+		t.Fatalf("buffer was not returned on Close: %v", err)
+	}
+}
+
 // sslEvents splits data into egress events of at most MaxEventPayload bytes,
 // as the BPF side does.
 func sslEvents(pid uint32, ssl uint64, data []byte) []*SSLEvent {
@@ -1136,7 +1242,7 @@ func BenchmarkAdapter_FeedPendingCycle(b *testing.B) {
 			for drained := false; !drained; {
 				select {
 				case pnt := <-out:
-					ReleaseBuffers(pnt.Content)
+					pnt.Content.ReleaseBuffers()
 					emitted++
 				default:
 					drained = true
