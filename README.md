@@ -29,7 +29,7 @@ and data formats. This functionality is available only in the
 ## Running this repo
 
 ### How to build
-1. Install [Go](https://golang.org/doc/install), at the version in `go.mod` (1.25).
+1. Install [Go](https://golang.org/doc/install), at the version in `go.mod` (1.27).
 2. Install `libpcap`
     - For Homebrew on mac: `brew install libpcap`
     - For Ubuntu/Debian: `apt-get install libpcap-dev`

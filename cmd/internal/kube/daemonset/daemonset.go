@@ -699,9 +699,9 @@ func (d *Daemonset) StartProcessInExistingPods() error {
 			d.observeCoverageError(pod, err)
 			switch e := err.(type) {
 			case *allRequiredEnvVarsAbsentError:
-				printer.Debugf(e.Error())
+				printer.Debugf("%s", e.Error())
 			case *requiredEnvVarMissingError:
-				printer.Errorf(e.Error())
+				printer.Errorf("%s", e.Error())
 			default:
 				printer.Errorf("Failed to inspect pod for env vars, pod name: %s, error: %v\n", pod.Name, err)
 			}

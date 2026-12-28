@@ -4,7 +4,7 @@
 #
 # Step 1: Build the Postman Insights Agent binary.
 #
-FROM golang:1.25-alpine AS build
+FROM golang:1.27-alpine AS build
 
 # Alpine's libpcap does not include D-Bus support, so static linking with
 # -tags osusergo,netgo works cleanly without pulling in D-Bus.

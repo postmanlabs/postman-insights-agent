@@ -182,7 +182,7 @@ func checkUserPermissions() error {
 
 func checkSystemdExists() error {
 	message := "Checking if systemd exists"
-	printer.Infof(message + "\n")
+	printer.Infof("%s\n", message)
 	reportStep(message)
 
 	_, serr := exec.LookPath("systemctl")
@@ -195,7 +195,7 @@ func checkSystemdExists() error {
 
 func getAgentInstallPath() (string, error) {
 	message := "Checking agent install path "
-	printer.Infof(message + "\n")
+	printer.Infof("%s\n", message)
 	reportStep(message)
 
 	for _, possiblePath := range agentInstallPaths {
@@ -209,7 +209,7 @@ func getAgentInstallPath() (string, error) {
 
 func configureSystemdFiles(projectID string) error {
 	message := "Configuring systemd files"
-	printer.Infof(message + "\n")
+	printer.Infof("%s\n", message)
 	reportStep(message)
 
 	err := checkReconfiguration()
@@ -270,7 +270,7 @@ func configureSystemdFiles(projectID string) error {
 func enablePostmanInsightsAgent() error {
 	message := "Enabling postman-insights-agent as a service"
 	reportStep(message)
-	printer.Infof(message + "\n")
+	printer.Infof("%s\n", message)
 
 	cmd := exec.Command("systemctl", []string{"daemon-reload"}...)
 	_, err := cmd.CombinedOutput()

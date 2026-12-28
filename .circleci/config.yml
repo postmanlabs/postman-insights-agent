@@ -9,7 +9,7 @@ jobs:
   build:
     working_directory: ~/repo
     docker:
-      - image: cimg/go:1.25.11
+      - image: cimg/go:1.27.3
     steps:
       - checkout
       - run:

@@ -189,7 +189,7 @@ func (wf *AddWorkflow) listAWSRegions() (result []string) {
 
 	if len(out.Regions) == 0 {
 		// Could a user have all regions disabled?
-		printer.Warningf("List of available regions from AWS was empty. Falling back to a precompiled list.\n", err)
+		printer.Warningf("List of available regions from AWS was empty. Falling back to a precompiled list.\n")
 		return publicAWSRegions
 	}
 
