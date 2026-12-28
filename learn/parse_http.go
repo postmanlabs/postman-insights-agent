@@ -813,22 +813,6 @@ func parseMethodMeta(req *akinet.HTTPRequest) *pb.MethodMeta {
 	}
 }
 
-func parseHTTPBodyJSON(stream io.Reader) (*pb.Data, error) {
-	var top interface{}
-	decoder := json.NewDecoder(newStripControlCharactersReader(stream))
-	decoder.UseNumber()
-
-	err := decoder.Decode(&top)
-
-	if err != nil {
-		return nil, errors.Wrapf(err, "couldn't parse JSON")
-	}
-
-	// JSON already distingishes string values from non-string values, so don't
-	// interpret strings.
-	return parseElem(top, spec_util.NO_INTERPRET_STRINGS), nil
-}
-
 func parseHTTPBodyYAML(stream io.Reader) (*pb.Data, error) {
 	var top interface{}
 	decoder := yaml.NewDecoder(stream)
