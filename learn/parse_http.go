@@ -9,7 +9,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -239,7 +238,6 @@ func ParseHTTP(elem akinet.ParsedNetworkContent) (*PartialWitness, error) {
 	method := &pb.Method{Id: UnassignedHTTPID(), Meta: methodMeta}
 
 	// Transform our array of datas into a map.
-	// We assign sequential string IDs in order to provide a consistent ordering
 	dataMap := map[string]*pb.Data{}
 	for _, d := range datas {
 		// Use the hash of the data proto as the key so we can deterministically
@@ -603,31 +601,30 @@ func parseMultipartBody(multipartType string, boundary string, bodyStream io.Rea
 }
 
 func parseRequest(req *akinet.HTTPRequest) (*pb.MethodMeta, []*pb.Data) {
-	datas := []*pb.Data{}
+	datas := make([]*pb.Data, 0, 16)
 	noStatusCode := optionals.None[int]()
-	datas = append(datas, parseQuery(req.URL)...)
-	datas = append(datas, parseHeader(req.Header, noStatusCode)...)
-	datas = append(datas, parseCookies(req.Cookies, noStatusCode)...)
+	datas = parseQuery(req.URL, datas)
+	datas = parseHeader(req.Header, noStatusCode, datas)
+	datas = parseCookies(req.Cookies, noStatusCode, datas)
 
 	return parseMethodMeta(req), datas
 }
 
 func parseResponse(resp *akinet.HTTPResponse) []*pb.Data {
-	datas := []*pb.Data{}
+	datas := make([]*pb.Data, 0, 16)
 	statusCode := optionals.Some(resp.StatusCode)
-	datas = append(datas, parseHeader(resp.Header, statusCode)...)
-	datas = append(datas, parseCookies(resp.Cookies, statusCode)...)
+	datas = parseHeader(resp.Header, statusCode, datas)
+	datas = parseCookies(resp.Cookies, statusCode, datas)
 
 	return datas
 }
 
 // Translate cookies into data objects.  optionals.None indicates that the
 // header is in a request.
-func parseCookies(cs []*http.Cookie, responseCodeOpt optionals.Optional[int]) []*pb.Data {
+func parseCookies(cs []*http.Cookie, responseCodeOpt optionals.Optional[int], datas []*pb.Data) []*pb.Data {
 	// If the header is in a request, use 0 (default value) as the response code.
 	responseCode := responseCodeOpt.GetOrDefault(0)
 
-	datas := []*pb.Data{}
 	for _, c := range cs {
 		d := &pb.Data{
 			Value: newDataPrimitive(categorizeString(c.Value)),
@@ -640,38 +637,29 @@ func parseCookies(cs []*http.Cookie, responseCodeOpt optionals.Optional[int]) []
 
 // Translate headers to data objects.  optionals.None indicates that the header
 // is in a request.
-func parseHeader(header http.Header, responseCodeOpt optionals.Optional[int]) []*pb.Data {
-	datas := []*pb.Data{}
-
+func parseHeader(header http.Header, responseCodeOpt optionals.Optional[int], datas []*pb.Data) []*pb.Data {
 	// If the header is in a request, use 0 (default value) as the response code.
 	isRequest := responseCodeOpt.IsNone()
 	responseCode := responseCodeOpt.GetOrDefault(0)
 
-	// Sort the keys so there is a consistent ordering for resultant data structure
-	ks := []string{}
-	for k, _ := range header {
-		ks = append(ks, k)
-	}
-	sort.Strings(ks)
-
-	for _, k := range ks {
+	for k, vs := range header {
 		var v string
-		if len(header[k]) > 0 {
+		if len(vs) > 0 {
 			// Only record each header once since we assume the same header always
 			// contains data of the same type.
-			v = header[k][0]
+			v = vs[0]
 		} else {
 			continue
 		}
 
-		switch strings.ToLower(k) {
-		case "cookie", "set-cookie":
-			// Cookies are parsed by parseHeader.
+		switch {
+		case strings.EqualFold(k, "cookie"), strings.EqualFold(k, "set-cookie"):
+			// Cookies are parsed by parseCookies.
 			continue
-		case "content-type":
+		case strings.EqualFold(k, "content-type"):
 			// Handled by parseBody.
 			continue
-		case "authorization":
+		case strings.EqualFold(k, "authorization"):
 			// If the authorization header is in the request, create an
 			// HTTPAuth object.  Treat authorization headers in the response
 			// the same as any other header.
@@ -718,23 +706,14 @@ func parseHeader(header http.Header, responseCodeOpt optionals.Optional[int]) []
 	return datas
 }
 
-func parseQuery(url *url.URL) []*pb.Data {
+func parseQuery(url *url.URL, datas []*pb.Data) []*pb.Data {
 	if url == nil {
-		return nil
+		return datas
 	}
 
-	datas := []*pb.Data{}
 	params := url.Query()
 
-	// Sort the keys so there is a consistent ordering for resultant data structure
-	ks := []string{}
-	for k, _ := range params {
-		ks = append(ks, k)
-	}
-	sort.Strings(ks)
-
-	for _, k := range ks {
-		vs := params[k]
+	for k, vs := range params {
 		if len(vs) > 0 {
 			// Only record each query param once since we assume the same param
 			// always contains data of the same type.
