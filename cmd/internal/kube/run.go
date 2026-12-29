@@ -3,6 +3,7 @@ package kube
 import (
 	"slices"
 
+	"github.com/KimMachineGun/automemlimit/memlimit"
 	"github.com/postmanlabs/postman-insights-agent/cmd/internal/kube/daemonset"
 	"github.com/postmanlabs/postman-insights-agent/ebpf"
 	"github.com/postmanlabs/postman-insights-agent/printer"
@@ -29,6 +30,8 @@ var (
 )
 
 func StartDaemonsetAndHibernateOnError(_ *cobra.Command, args []string) error {
+	setGoMemoryLimit(memlimit.FromCgroup)
+
 	// With no library to capture, HTTPS capture is off: decided here, once.
 	httpsEnabled, libraries := ebpf.HTTPSCaptureFromFlags(enableHTTPSCapture, httpsLibraries)
 	err := daemonset.StartDaemonset(daemonset.DaemonsetArgs{
@@ -130,7 +133,7 @@ func init() {
 		&httpsBodySizeCap,
 		"https-body-size-cap",
 		0,
-		"Maximum plaintext bytes captured per TLS read or write, at most 16384 (0 = default 4096).",
+		"Maximum plaintext bytes captured per TLS read or write. Default and upper limit: 16384 (0 = default).",
 	)
 	runCmd.PersistentFlags().BoolVar(
 		&httpsNoThermostat,

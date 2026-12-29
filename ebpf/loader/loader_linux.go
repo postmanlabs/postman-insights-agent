@@ -159,6 +159,7 @@ const (
 	CounterEventsDropped uint32 = 1
 	CounterReadFailed    uint32 = 2
 	CounterBytesCaptured uint32 = 3
+	CounterRateCapped    uint32 = 4
 )
 
 // ReadCounter sums the per-CPU values for a counter index.

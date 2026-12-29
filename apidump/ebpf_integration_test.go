@@ -73,14 +73,14 @@ func TestHTTPSTelemetryWorkerNilReporterOnCancel(t *testing.T) {
 // The Java fields appear on the ebpf-stats line only while Java capture runs,
 // so the line is unchanged for everyone else.
 func TestHTTPSCaptureStatsStringJava(t *testing.T) {
-	s := HTTPSCaptureStats{JavaFrames: 5, JavaEvents: 4, JavaNetnsRejected: 1}
+	s := HTTPSCaptureStats{JavaFrames: 5, JavaEvents: 4, JavaRateCapped: 2, JavaNetnsRejected: 1}
 	assert.NotContains(t, s.String(), "java_")
 
 	s.JavaEnabled = true
 	s.JavaAgentsAlive, s.JavaAgentsCapturing = 2, 1
 	s.JavaConnUnbound, s.JavaConnHandoffs = 3, 1
 	assert.Contains(t, s.String(),
-		" java_frames=5 java_events=4 java_dropped_ringbuf=0 java_netns_rejected=1 java_malformed=0"+
+		" java_frames=5 java_events=4 java_dropped_ringbuf=0 java_rate_capped=2 java_netns_rejected=1 java_malformed=0"+
 			" java_conn_unbound=3 java_conn_handoffs=1 java_agents_alive=2 java_agents_capturing=1")
 }
 
@@ -140,8 +140,8 @@ func TestHTTPSCaptureStatsScopes(t *testing.T) {
 	}
 	assert.Equal(t, []string{"probes", "flows_active", "events", "bytes", "msgs", "dropped_flows", "h2_hpack_desyncs",
 		"conns_reused", "h2_dropped_flows", "h2_decoder_panics", "h2_bad_paths", "java_events", "java_agents_alive", "java_agents_capturing"}, keys(s.format(scopePod)))
-	assert.Equal(t, []string{"probes", "events", "bytes", "dropped_ringbuf", "read_failures", "cap_bytes", "cpu",
-		"java_frames", "java_events", "java_dropped_ringbuf", "java_netns_rejected", "java_malformed",
+	assert.Equal(t, []string{"probes", "events", "bytes", "dropped_ringbuf", "rate_capped", "read_failures", "cap_bytes", "cpu",
+		"java_frames", "java_events", "java_dropped_ringbuf", "java_rate_capped", "java_netns_rejected", "java_malformed",
 		"java_conn_unbound", "java_conn_handoffs",
 		"jvms", "jvms_attached", "jvms_agent_running", "jvms_agent_other_version", "jvms_skipped", "jvms_attach_failed"},
 		keys(s.format(scopeNode)))

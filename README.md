@@ -61,6 +61,13 @@ It is opt-in and Linux-only.
 
 How it works, its limits and why each permission is needed: [`docs/https-capture-design.md`](docs/https-capture-design.md).
 
+## Memory limit (`kube run`)
+
+`kube run` sets the Go runtime's memory limit to 90% of its container's memory limit, so the agent collects garbage more often as it nears that limit.
+It is a soft limit: the agent can still be OOM killed when it needs more memory than the container has.
+`GOMEMLIMIT` sets the limit yourself, or turns it off with `off`.
+`AUTOMEMLIMIT` changes the fraction, for example `0.8`, or `off`.
+
 ## License
 
 Copyright 2021-present Postman, Inc.
